@@ -1699,11 +1699,16 @@ const rcTdC = { ...rcTd, textAlign:"center" };
 const ReportSheet = ({ rc }) => {
   if (!rc) return null;
   const cg = !!rc.cgpa_enabled; const cgScale = Number(rc.cgpa_scale) || 5;   // CGPA grading on?
+  // Class position (rank) shown? Per-school setting (migration 022); defaults on.
+  const showPos = rc.school?.show_position == null ? true : !!Number(rc.school.show_position);
+  const sigUrl  = rc.school?.principal_signature_url || "";
   const hasAttendance = (rc.attendance?.total_days > 0) || (rc.attendance?.present > 0) || (rc.attendance?.absent > 0);
   // Print scale shrinks as the sheet gets taller (more subjects/traits) so it
   // always lands on ONE page; .report-page below clips as a last-resort guard.
-  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0);
-  const zoom = Math.max(0.4, Math.min(0.85, 0.74 * 17 / Math.max(rows, 17)));
+  // The +2 accounts for the signature footer; a higher base/cap than before makes
+  // the printed sheet noticeably larger while full sheets still shrink to one page.
+  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0) + 2;
+  const zoom = Math.max(0.4, Math.min(0.88, 0.80 * 17 / Math.max(rows, 17)));
   return (
     <div className="report-page">
     <Card className="print-area report-sheet" style={{ maxWidth:820, margin:"0 auto 18px", border:"2px solid "+C.border, fontFamily:RC_FONT, color:C.text, "--rc-zoom":zoom }}>
@@ -1749,7 +1754,7 @@ const ReportSheet = ({ rc }) => {
             <th style={rcThC}>Total<br/><span style={{ fontWeight:400 }}>(100)</span></th>
             <th style={rcThC}>Grade</th>
             {cg && <th style={rcThC}>Point</th>}
-            <th style={rcThC}>Position</th>
+            {showPos && <th style={rcThC}>Position</th>}
             <th style={rcThC}>Highest</th>
             <th style={rcThC}>Lowest</th>
           </tr>
@@ -1763,18 +1768,18 @@ const ReportSheet = ({ rc }) => {
               <td style={{ ...rcTdC, fontWeight:700 }}>{s.total}</td>
               <td style={rcTdC}><Badge color={letterColor(s.grade)} size="sm">{s.grade}</Badge></td>
               {cg && <td style={{ ...rcTdC, fontWeight:700 }}>{s.point != null ? Number(s.point).toFixed(2) : "—"}</td>}
-              <td style={rcTdC}>{ordinal(s.position)}</td>
+              {showPos && <td style={rcTdC}>{ordinal(s.position)}</td>}
               <td style={{ ...rcTdC, background:C.accentLight }}>{s.highest}</td>
               <td style={{ ...rcTdC, background:C.coralLight }}>{s.lowest}</td>
             </tr>
-          )) : <tr><td colSpan={cg?9:8} style={{ ...rcTdC, color:C.textMuted, padding:"16px" }}>No grades recorded for this term.</td></tr>}
+          )) : <tr><td colSpan={(cg?9:8)-(showPos?0:1)} style={{ ...rcTdC, color:C.textMuted, padding:"16px" }}>No grades recorded for this term.</td></tr>}
         </tbody>
       </table>
       {/* Overall summary — single horizontal table */}
       <table style={{ width:"100%", borderCollapse:"collapse", marginBottom:14 }}>
         <thead>
           <tr style={{ background:"#F8FAFC" }}>
-            {["Overall Marks","Percentage","Grade",...(cg?["GPA"]:[]),"Position in Class","Class Highest","Class Lowest"]
+            {["Overall Marks","Percentage","Grade",...(cg?["GPA"]:[]),...(showPos?["Position in Class"]:[]),"Class Highest","Class Lowest"]
               .map(h => <th key={h} style={{ ...rcThC, fontSize:9 }}>{h}</th>)}
           </tr>
         </thead>
@@ -1784,7 +1789,7 @@ const ReportSheet = ({ rc }) => {
             <td style={{ ...rcTdC, fontWeight:700 }}>{rc.overall?.percentage}%</td>
             <td style={rcTdC}><Badge color={letterColor(rc.overall?.grade)} size="sm">{rc.overall?.grade}</Badge></td>
             {cg && <td style={{ ...rcTdC, fontWeight:800, color:C.accentDark }}>{rc.overall?.gpa != null ? Number(rc.overall.gpa).toFixed(2) : "—"} / {cgScale.toFixed(1)}</td>}
-            <td style={{ ...rcTdC, fontWeight:700 }}>{ordinal(rc.overall?.position)} of {rc.class_size}</td>
+            {showPos && <td style={{ ...rcTdC, fontWeight:700 }}>{ordinal(rc.overall?.position)} of {rc.class_size}</td>}
             <td style={{ ...rcTdC, background:C.accentLight }}>{rc.overall?.class_highest}%</td>
             <td style={{ ...rcTdC, background:C.coralLight }}>{rc.overall?.class_lowest}%</td>
           </tr>
@@ -1835,6 +1840,18 @@ const ReportSheet = ({ rc }) => {
           <div key={title} style={{ padding:"10px 12px", borderRadius:9, background:"#F8FAFC", border:`1px solid ${C.border}` }}>
             <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", marginBottom:5 }}>{title}</div>
             <div style={{ fontSize:12, lineHeight:1.6, color:C.textMid, minHeight:34 }}>{text || <span style={{ color:C.textMuted }}>—</span>}</div>
+          </div>
+        ))}
+      </div>
+      {/* Signatures — class teacher (blank line) + head teacher / principal
+          (prints the uploaded signature image above the line, when set). */}
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:30, marginTop:16, marginBottom:4 }}>
+        {[["Class Teacher's Signature & Date", null],["Head Teacher / Principal's Signature", sigUrl]].map(([label, img]) => (
+          <div key={label} style={{ textAlign:"center" }}>
+            <div style={{ height:44, overflow:"hidden", display:"flex", alignItems:"flex-end", justifyContent:"center" }}>
+              {img && <img src={img} alt="" style={{ height:"100%", width:"auto", maxWidth:"85%", objectFit:"contain" }}/>}
+            </div>
+            <div style={{ borderTop:`1px solid ${C.text}`, paddingTop:4, fontSize:10, fontWeight:700, color:C.textMid, textTransform:"uppercase", letterSpacing:".3px" }}>{label}</div>
           </div>
         ))}
       </div>
@@ -6058,7 +6075,7 @@ const AcademicSessions = () => {
 };
 
 const Settings = () => {
-  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0 };
+  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0, show_position:1, principal_signature_url:"" };
   const [form,    setForm]    = useState(empty);
   const [loading, setLoading] = useState(true);
   const [saving,  setSaving]  = useState(false);
@@ -6068,7 +6085,7 @@ const Settings = () => {
   // CGPA / grade-point grading helpers.
   const bandInput = { padding:"6px 9px", borderRadius:7, border:`1px solid ${C.border}`, fontSize:13, width:"100%", background:C.surface, color:C.text, outline:"none" };
   const defaultBandsFor = scale => { const s=Number(scale)||5; const step=s>=5?1:s/5; const p=i=>Math.max(0,Math.round((s-i*step)*100)/100); const mins=[70,60,50,45,40,0]; return ["A","B","C","D","E","F"].map((g,i)=>({ grade:g, min:mins[i], point:i===5?0:p(i) })); };
-  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0 }; };
+  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0, show_position:Number(d?.show_position ?? 1), principal_signature_url:d?.principal_signature_url || "" }; };
   const toggleClassCgpa = (id,on) => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>c.id===id?{ ...c, cgpa_enabled:on?1:0 }:c) }));
   const setAllClassesCgpa = on => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>({ ...c, cgpa_enabled:on?1:0 })) }));
   const setBand = (i,k,v) => setForm(p => { const b=[...(p.cgpa_bands||[])]; b[i]={ ...b[i], [k]: k==="grade"?v:(v===""?"":Number(v)) }; return { ...p, cgpa_bands:b }; });
@@ -6093,6 +6110,15 @@ const Settings = () => {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) { setError("Logo image must be under 5MB."); return; }
     try { const logo_url = await fileToLogoDataUrl(file); setForm(p => ({ ...p, logo_url })); setError(null); }
+    catch (err) { setError(err.message || "Could not process the image."); }
+  };
+
+  const onPickSignature = async e => {
+    const file = e.target.files?.[0];
+    e.target.value = "";               // allow re-selecting the same file later
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { setError("Signature image must be under 5MB."); return; }
+    try { const url = await fileToLogoDataUrl(file, 400); setForm(p => ({ ...p, principal_signature_url:url })); setError(null); }
     catch (err) { setError(err.message || "Could not process the image."); }
   };
 
@@ -6218,6 +6244,40 @@ const Settings = () => {
         )}
         <div style={{ marginTop:16, display:"flex", gap:10, alignItems:"center" }}>
           <Btn onClick={save} variant="primary" disabled={loading || saving}>{saving ? "Saving…" : "💾 Save Grading Settings"}</Btn>
+          {saved && <span style={{ fontSize:12, color:C.accentDark, fontWeight:600 }}>✅ Saved!</span>}
+        </div>
+      </Card>
+      <Card>
+        <div style={{ fontSize:13, fontWeight:700, marginBottom:4 }}>🖨 Report Card</div>
+        <div style={{ fontSize:11, color:C.textMuted, marginBottom:14 }}>Signature and display options for the printed termly report sheet.</div>
+
+        {/* Head Teacher / Principal's signature — printed above the signature line */}
+        <div style={{ display:"flex", gap:16, alignItems:"center", marginBottom:16, padding:"14px", border:`1px solid ${C.border}`, borderRadius:10, background:"#F8FAFC" }}>
+          <div style={{ width:130, height:60, borderRadius:10, border:`1px dashed ${C.border}`, background:C.surface, display:"flex", alignItems:"center", justifyContent:"center", overflow:"hidden", flexShrink:0 }}>
+            {form.principal_signature_url ? <img src={form.principal_signature_url} alt="Signature" style={{ maxWidth:"100%", maxHeight:"100%", objectFit:"contain" }}/> : <span style={{ fontSize:22 }}>✍️</span>}
+          </div>
+          <div style={{ flex:1 }}>
+            <div style={{ fontSize:12, fontWeight:700, color:C.textMid }}>Head Teacher / Principal's Signature</div>
+            <div style={{ fontSize:11, color:C.textMuted, marginTop:2 }}>PNG with a transparent background works best · printed above the signature line on every report card.</div>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              <label style={{ display:"inline-flex", alignItems:"center", gap:6, padding:"7px 13px", borderRadius:8, border:`1px solid ${C.border}`, background:C.surface, fontSize:12, fontWeight:600, cursor:"pointer", color:C.text }}>
+                ⬆️ {form.principal_signature_url ? "Replace" : "Upload"} Signature
+                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={onPickSignature} style={{ display:"none" }}/>
+              </label>
+              {form.principal_signature_url && <Btn size="sm" variant="ghost" onClick={() => set("principal_signature_url")("")}>Remove</Btn>}
+            </div>
+          </div>
+        </div>
+
+        {/* Show class position (rank) */}
+        <label style={{ display:"flex", alignItems:"center", gap:9, fontSize:13, color:C.textMid, cursor:"pointer" }}>
+          <input type="checkbox" checked={!!Number(form.show_position)} onChange={e=>set("show_position")(e.target.checked?1:0)} style={{ width:16, height:16 }}/>
+          Show class position (rank) on report cards
+        </label>
+        <div style={{ fontSize:11, color:C.textMuted, marginTop:6, marginLeft:25 }}>When off, the student's overall position in class and per-subject position are hidden from the printed report sheet.</div>
+
+        <div style={{ marginTop:16, display:"flex", gap:10, alignItems:"center" }}>
+          <Btn onClick={save} variant="primary" disabled={loading || saving}>{saving ? "Saving…" : "💾 Save Report Card Settings"}</Btn>
           {saved && <span style={{ fontSize:12, color:C.accentDark, fontWeight:600 }}>✅ Saved!</span>}
         </div>
       </Card>

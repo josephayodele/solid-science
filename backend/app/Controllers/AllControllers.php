@@ -1057,7 +1057,15 @@ class GradeController {
         if (!$student) { if ($soft) return null; respond(null,404,'Student not found'); }
         $classId = (int)$student['class_id'];
 
-        $school = DB::one('SELECT name,address,phone,email,logo_url,motto FROM schools WHERE id=?',[(int)$user['school_id']]);
+        $school = DB::one('SELECT name,address,phone,email,logo_url,motto FROM schools WHERE id=?',[(int)$user['school_id']]) ?: [];
+        // Report-card display options (migration 022): class-position visibility +
+        // principal's signature. Tolerates a pre-022 DB (show position, no signature).
+        $school['show_position'] = 1;
+        $school['principal_signature_url'] = null;
+        try {
+            $ro = DB::one('SELECT show_position, principal_signature_url FROM schools WHERE id=?',[(int)$user['school_id']]);
+            if ($ro) { $school['show_position'] = (int)($ro['show_position'] ?? 1); $school['principal_signature_url'] = $ro['principal_signature_url'] ?? null; }
+        } catch (\Throwable $e) { /* columns not migrated yet */ }
         $term   = DB::one('SELECT t.name,t.start_date,t.end_date,ay.name AS year FROM terms t JOIN academic_years ay ON ay.id=t.academic_year_id WHERE t.id=?',[$termId]);
         $cfg    = self::cgpaConfig((int)$user['school_id'], $classId);   // CGPA grading (opt-in, per class)
 
@@ -2570,6 +2578,10 @@ class SettingsController {
         // Fees→results gate flag (migration 020). Isolated so a pre-020 DB still loads.
         try { $r['results_require_fees'] = (int)(DB::one('SELECT results_require_fees FROM schools WHERE id=?', [$sid])['results_require_fees'] ?? 0); }
         catch (\Throwable $e) { $r['results_require_fees'] = 0; }
+        // Report-card options (migration 022). Isolated so a pre-022 DB still loads.
+        try { $ro = DB::one('SELECT show_position, principal_signature_url FROM schools WHERE id=?', [$sid]);
+              $r['show_position'] = (int)($ro['show_position'] ?? 1); $r['principal_signature_url'] = $ro['principal_signature_url'] ?? null; }
+        catch (\Throwable $e) { $r['show_position'] = 1; $r['principal_signature_url'] = null; }
         respond($r);
     }
 
@@ -2615,6 +2627,15 @@ class SettingsController {
         if (array_key_exists('results_require_fees', $b)) {
             try { DB::run('UPDATE schools SET results_require_fees=? WHERE id=?', [(int)(!!$b['results_require_fees']), $sid]); }
             catch (\Throwable $e) { /* results_require_fees not migrated yet */ }
+        }
+        // Report-card options (migration 022); isolated so a pre-022 DB still saves.
+        // An empty signature string is a deliberate clear (stored NULL).
+        $rcSet = []; $rcVals = [];
+        if (array_key_exists('show_position', $b))           { $rcSet[] = 'show_position=?';           $rcVals[] = (int)(!!$b['show_position']); }
+        if (array_key_exists('principal_signature_url', $b)) { $rcSet[] = 'principal_signature_url=?';  $rcVals[] = ($b['principal_signature_url'] === '' || $b['principal_signature_url'] === null) ? null : (string)$b['principal_signature_url']; }
+        if ($rcSet) {
+            try { DB::run('UPDATE schools SET '.implode(', ', $rcSet).' WHERE id=?', array_merge($rcVals, [$sid])); }
+            catch (\Throwable $e) { /* report-card option columns not migrated yet */ }
         }
         self::getSchool($user);   // respond with the fresh (migration-tolerant) row
     }
