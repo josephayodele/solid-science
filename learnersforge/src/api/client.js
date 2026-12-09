@@ -259,6 +259,7 @@ export const updateClass = (id, data) => api.put(`/classes/${id}`, data);
 export const deleteClass = (id, reassign_to) => api.delete(`/classes/${id}`, reassign_to ? { params: { reassign_to } } : undefined);
 export const getSubjects = () => api.get('/subjects');
 export const createSubject = data => api.post('/subjects', data);
+export const updateSubject = (id, data) => api.put(`/subjects/${id}`, data);
 export const deleteSubject = id => api.delete(`/subjects/${id}`);
 // Per-class curriculum: which subjects a class offers (class_subjects).
 export const getClassSubjects  = class_id => api.get('/class-subjects', { params: { class_id } });

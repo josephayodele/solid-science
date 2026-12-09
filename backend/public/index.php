@@ -682,6 +682,20 @@ try {
             [$sid, $name, (trim($b['code'] ?? '') ?: null), (trim($b['department'] ?? '') ?: null)]);
         respond(['id' => $newId, 'name' => $name], 201, 'Subject created');
 
+    } elseif ($path === '/api/v1/subjects' && $id && ($method === 'PUT' || $method === 'PATCH')) {
+        $u = authGuard();
+        $b = body();
+        $sid = (int)$u['school_id'];
+        $name = trim($b['name'] ?? '');
+        if ($name === '') respond(null, 422, 'Subject name is required.');
+        if (!DB::one('SELECT id FROM subjects WHERE id=? AND school_id=? AND deleted_at IS NULL', [$id, $sid]))
+            respond(null, 404, 'Subject not found.');
+        if (DB::one('SELECT id FROM subjects WHERE school_id=? AND name=? AND deleted_at IS NULL AND id<>?', [$sid, $name, $id]))
+            respond(null, 422, 'A subject with that name already exists.');
+        DB::run('UPDATE subjects SET name=?, code=?, department=? WHERE id=? AND school_id=?',
+            [$name, (trim($b['code'] ?? '') ?: null), (trim($b['department'] ?? '') ?: null), $id, $sid]);
+        respond(['id' => $id, 'name' => $name], 200, 'Subject updated');
+
     } elseif ($path === '/api/v1/subjects' && $id && $method === 'DELETE') {
         $u = authGuard();
         DB::run('UPDATE subjects SET deleted_at=NOW() WHERE id=? AND school_id=?', [$id, (int)$u['school_id']]);

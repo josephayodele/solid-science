@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import CCTVModule from "./CCTVModule";
 import { getStudents, getDashboard, getReportCard, emailReportCards, getBroadsheet, getCumulative, getTerms, getClasses, createClass, updateClass, deleteClass, getSubjects,
-         createSubject, deleteSubject, getClassSubjects, mapClassSubject, unmapClassSubject,
+         createSubject, updateSubject, deleteSubject, getClassSubjects, mapClassSubject, unmapClassSubject,
          getAcademicYears, createAcademicYear, setCurrentAcademicYear, setCurrentTerm,
          getPromotionPreview, bulkPromote,
          getCaTypes, getCaTypesAll, saveCaTypes, getGrades, submitGrades, resetScores, getBehaviour, saveBehaviour, getComments, saveComments,
@@ -1705,10 +1705,11 @@ const ReportSheet = ({ rc }) => {
   const hasAttendance = (rc.attendance?.total_days > 0) || (rc.attendance?.present > 0) || (rc.attendance?.absent > 0);
   // Print scale shrinks as the sheet gets taller (more subjects/traits) so it
   // always lands on ONE page; .report-page below clips as a last-resort guard.
-  // The +2 accounts for the signature footer; a higher base/cap than before makes
-  // the printed sheet noticeably larger while full sheets still shrink to one page.
+  // The +2 accounts for the signature footer. Every full sheet (>=17 rows) scales
+  // to the SAME physical height = 17*rowHeight*base, so raising `base` enlarges the
+  // printed card uniformly; full sheets still fit one page (the 280mm clip guards).
   const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0) + 2;
-  const zoom = Math.max(0.4, Math.min(0.88, 0.80 * 17 / Math.max(rows, 17)));
+  const zoom = Math.max(0.4, Math.min(0.9, 0.86 * 17 / Math.max(rows, 17)));
   return (
     <div className="report-page">
     <Card className="print-area report-sheet" style={{ maxWidth:820, margin:"0 auto 18px", border:"2px solid "+C.border, fontFamily:RC_FONT, color:C.text, "--rc-zoom":zoom }}>
@@ -6743,6 +6744,39 @@ const EditClassModal = ({ cls, onClose, onSaved }) => {
   );
 };
 
+// Rename a subject (and optionally its code/department). The rename flows through
+// every report card, broadsheet and grade view since those read subjects.name.
+const EditSubjectModal = ({ subject, onClose, onSaved }) => {
+  const [name, setName]             = useState(subject.name || "");
+  const [code, setCode]             = useState(subject.code || "");
+  const [department, setDepartment] = useState(subject.department || "");
+  const [saving, setSaving]         = useState(false);
+  const [error, setError]           = useState(null);
+  const submit = async () => {
+    const nm = name.trim();
+    if (!nm) { setError("Subject name is required."); return; }
+    setSaving(true); setError(null);
+    try { await updateSubject(subject.id, { name: nm, code: code.trim(), department: department.trim() }); onSaved(); }
+    catch (e) { setError(e?.message || e?.data?.message || "Could not update subject."); setSaving(false); }
+  };
+  return (
+    <Modal title="✏️ Edit Subject" onClose={saving ? () => {} : onClose} width={460}>
+      <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
+        <Input label="Subject Name" value={name} onChange={setName} placeholder="e.g. Further Mathematics"/>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12 }}>
+          <Input label="Code (optional)" value={code} onChange={setCode} placeholder="e.g. MTH"/>
+          <Input label="Department (optional)" value={department} onChange={setDepartment} placeholder="e.g. Sciences"/>
+        </div>
+        {error && <div style={{ padding:"9px 12px", borderRadius:8, background:C.coralLight, color:"#991B1B", fontSize:12, fontWeight:500 }}>{error}</div>}
+        <div style={{ display:"flex", justifyContent:"flex-end", gap:9, marginTop:4 }}>
+          <Btn variant="secondary" onClick={onClose} disabled={saving}>Cancel</Btn>
+          <Btn variant="primary" onClick={submit} disabled={saving||!name.trim()}>{saving ? "Saving…" : "Save Changes"}</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
 // Delete a class. Confirm first; if students are still assigned, the API returns
 // the count and we require the admin to move them to another class first.
 const DeleteClassModal = ({ cls, classes, onClose, onDeleted }) => {
@@ -6890,6 +6924,7 @@ const AcademicMgmt = () => {
   const [newSubject, setNewSubject] = useState({ name:"", code:"", department:"" });
   const [subjSaving, setSubjSaving] = useState(false);
   const [subjErr, setSubjErr] = useState(null);
+  const [editSubject, setEditSubject] = useState(null);   // subject being renamed
   const [manageClass, setManageClass] = useState(null);   // class whose subjects we're editing
   const [editClass, setEditClass] = useState(null);       // class being renamed
   const [delClass, setDelClass] = useState(null);         // class being deleted (reassign flow)
@@ -6993,6 +7028,7 @@ const AcademicMgmt = () => {
                     </div>
                   </div>
                   <div style={{display:"flex",gap:7,alignItems:"center"}}>
+                    <Btn size="sm" variant="ghost" onClick={()=>setEditSubject(s)} title="Rename subject">✏️</Btn>
                     <Btn size="sm" variant="ghost" onClick={()=>removeSubject(s)} title="Remove subject">🗑</Btn>
                   </div>
                 </div>
@@ -7082,6 +7118,12 @@ const AcademicMgmt = () => {
             </div>
           </div>
         </Modal>
+      )}
+
+      {editSubject && (
+        <EditSubjectModal subject={editSubject}
+          onClose={()=>setEditSubject(null)}
+          onSaved={()=>{ setEditSubject(null); setSubjReload(k=>k+1); }}/>
       )}
 
       {manageClass && (
