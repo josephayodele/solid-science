@@ -1121,6 +1121,13 @@ class GradeController {
             $ro = DB::one('SELECT show_position, principal_signature_url FROM schools WHERE id=?',[(int)$user['school_id']]);
             if ($ro) { $school['show_position'] = (int)($ro['show_position'] ?? 1); $school['principal_signature_url'] = $ro['principal_signature_url'] ?? null; }
         } catch (\Throwable $e) { /* columns not migrated yet */ }
+        // Custom report-card note (migration 024). Tolerates a pre-024 DB.
+        $school['report_note_title'] = null;
+        $school['report_note_body']  = null;
+        try {
+            $rn = DB::one('SELECT report_note_title, report_note_body FROM schools WHERE id=?',[(int)$user['school_id']]);
+            if ($rn) { $school['report_note_title'] = $rn['report_note_title'] ?? null; $school['report_note_body'] = $rn['report_note_body'] ?? null; }
+        } catch (\Throwable $e) { /* columns not migrated yet */ }
         $term   = DB::one('SELECT t.name,t.start_date,t.end_date,ay.name AS year FROM terms t JOIN academic_years ay ON ay.id=t.academic_year_id WHERE t.id=?',[$termId]);
         $cfg    = self::cgpaConfig((int)$user['school_id'], $classId);   // CGPA grading (opt-in, per class)
 
@@ -2689,6 +2696,10 @@ class SettingsController {
         try { $ro = DB::one('SELECT show_position, principal_signature_url FROM schools WHERE id=?', [$sid]);
               $r['show_position'] = (int)($ro['show_position'] ?? 1); $r['principal_signature_url'] = $ro['principal_signature_url'] ?? null; }
         catch (\Throwable $e) { $r['show_position'] = 1; $r['principal_signature_url'] = null; }
+        // Custom report-card note (migration 024). Isolated so a pre-024 DB still loads.
+        try { $rn = DB::one('SELECT report_note_title, report_note_body FROM schools WHERE id=?', [$sid]);
+              $r['report_note_title'] = $rn['report_note_title'] ?? null; $r['report_note_body'] = $rn['report_note_body'] ?? null; }
+        catch (\Throwable $e) { $r['report_note_title'] = null; $r['report_note_body'] = null; }
         respond($r);
     }
 
@@ -2743,6 +2754,15 @@ class SettingsController {
         if ($rcSet) {
             try { DB::run('UPDATE schools SET '.implode(', ', $rcSet).' WHERE id=?', array_merge($rcVals, [$sid])); }
             catch (\Throwable $e) { /* report-card option columns not migrated yet */ }
+        }
+        // Custom report-card note (migration 024). Separate UPDATE + try/catch so a
+        // pre-024 DB still saves the options above. Empty strings clear to NULL.
+        $rnSet = []; $rnVals = [];
+        if (array_key_exists('report_note_title', $b)) { $rnSet[] = 'report_note_title=?'; $rnVals[] = (trim((string)$b['report_note_title']) === '') ? null : mb_substr(trim((string)$b['report_note_title']), 0, 150); }
+        if (array_key_exists('report_note_body', $b))  { $rnSet[] = 'report_note_body=?';  $rnVals[] = (trim((string)$b['report_note_body'])  === '') ? null : mb_substr(trim((string)$b['report_note_body']),  0, 500); }
+        if ($rnSet) {
+            try { DB::run('UPDATE schools SET '.implode(', ', $rnSet).' WHERE id=?', array_merge($rnVals, [$sid])); }
+            catch (\Throwable $e) { /* report-note columns not migrated yet */ }
         }
         self::getSchool($user);   // respond with the fresh (migration-tolerant) row
     }

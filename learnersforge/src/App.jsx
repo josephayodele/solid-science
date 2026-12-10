@@ -1778,13 +1778,17 @@ const ReportSheet = ({ rc }) => {
   // Class position (rank) shown? Per-school setting (migration 022); defaults on.
   const showPos = rc.school?.show_position == null ? true : !!Number(rc.school.show_position);
   const sigUrl  = rc.school?.principal_signature_url || "";
+  // Optional school-wide custom note printed below the signatures (migration 024).
+  const noteTitle = (rc.school?.report_note_title || "").trim();
+  const noteBody  = (rc.school?.report_note_body  || "").trim();
   const hasAttendance = (rc.attendance?.total_days > 0) || (rc.attendance?.present > 0) || (rc.attendance?.absent > 0);
   // Print scale shrinks as the sheet gets taller (more subjects/traits) so it
   // always lands on ONE page; .report-page below clips as a last-resort guard.
-  // The +2 accounts for the signature footer. Every full sheet (>=17 rows) scales
-  // to the SAME physical height = 17*rowHeight*base, so raising `base` enlarges the
-  // printed card uniformly; full sheets still fit one page (the 280mm clip guards).
-  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0) + 2;
+  // The +2 accounts for the signature footer, +1 more for the custom note when set.
+  // Every full sheet (>=17 rows) scales to the SAME physical height = 17*rowHeight*base,
+  // so raising `base` enlarges the printed card uniformly; full sheets still fit one
+  // page (the 280mm clip guards).
+  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0) + 2 + (noteBody ? 1 : 0);
   const zoom = Math.max(0.4, Math.min(0.9, 0.86 * 17 / Math.max(rows, 17)));
   return (
     <div className="report-page">
@@ -1932,6 +1936,13 @@ const ReportSheet = ({ rc }) => {
           </div>
         ))}
       </div>
+      {/* Optional school-wide custom note (Settings → Report Card) */}
+      {noteBody && (
+        <div style={{ marginTop:12, padding:"9px 13px", borderRadius:9, background:C.accentLight, border:`1px solid ${C.border}` }}>
+          {noteTitle && <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", letterSpacing:".3px", marginBottom:3 }}>{noteTitle}</div>}
+          <div style={{ fontSize:11.5, lineHeight:1.6, color:C.textMid }}>{noteBody}</div>
+        </div>
+      )}
       {/* Grading scale */}
       <div style={{ fontSize:10, color:C.textMuted, borderTop:`1px solid ${C.border}`, paddingTop:8, marginTop:6 }}>
         Grading Scale: A (70–100%) · B (60–69%) · C (50–59%) · D (45–49%) · E (40–44%) · F (0–39%)
@@ -6170,7 +6181,7 @@ const AcademicSessions = () => {
 };
 
 const Settings = () => {
-  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0, show_position:1, principal_signature_url:"" };
+  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0, show_position:1, principal_signature_url:"", report_note_title:"", report_note_body:"" };
   const [form,    setForm]    = useState(empty);
   const [loading, setLoading] = useState(true);
   const [saving,  setSaving]  = useState(false);
@@ -6180,7 +6191,7 @@ const Settings = () => {
   // CGPA / grade-point grading helpers.
   const bandInput = { padding:"6px 9px", borderRadius:7, border:`1px solid ${C.border}`, fontSize:13, width:"100%", background:C.surface, color:C.text, outline:"none" };
   const defaultBandsFor = scale => { const s=Number(scale)||5; const step=s>=5?1:s/5; const p=i=>Math.max(0,Math.round((s-i*step)*100)/100); const mins=[70,60,50,45,40,0]; return ["A","B","C","D","E","F"].map((g,i)=>({ grade:g, min:mins[i], point:i===5?0:p(i) })); };
-  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0, show_position:Number(d?.show_position ?? 1), principal_signature_url:d?.principal_signature_url || "" }; };
+  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0, show_position:Number(d?.show_position ?? 1), principal_signature_url:d?.principal_signature_url || "", report_note_title:d?.report_note_title || "", report_note_body:d?.report_note_body || "" }; };
   const toggleClassCgpa = (id,on) => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>c.id===id?{ ...c, cgpa_enabled:on?1:0 }:c) }));
   const setAllClassesCgpa = on => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>({ ...c, cgpa_enabled:on?1:0 })) }));
   const setBand = (i,k,v) => setForm(p => { const b=[...(p.cgpa_bands||[])]; b[i]={ ...b[i], [k]: k==="grade"?v:(v===""?"":Number(v)) }; return { ...p, cgpa_bands:b }; });
@@ -6370,6 +6381,20 @@ const Settings = () => {
           Show class position (rank) on report cards
         </label>
         <div style={{ fontSize:11, color:C.textMuted, marginTop:6, marginLeft:25 }}>When off, the student's overall position in class and per-subject position are hidden from the printed report sheet.</div>
+
+        {/* Optional custom note printed below the report card */}
+        <div style={{ marginTop:18, paddingTop:16, borderTop:`1px solid ${C.border}` }}>
+          <div style={{ fontSize:12, fontWeight:700, color:C.textMid, marginBottom:3 }}>Custom note below the report card <span style={{ fontWeight:500, color:C.textMuted }}>(optional)</span></div>
+          <div style={{ fontSize:11, color:C.textMuted, marginBottom:10 }}>A short note (about a sentence) printed under the signatures on every report sheet — e.g. a resumption date or a word from the principal. Leave the note blank to print nothing.</div>
+          <Input label="Heading" value={form.report_note_title} onChange={set("report_note_title")} placeholder="e.g. Next Term Begins" maxLength={150}/>
+          <div style={{ marginTop:10 }}>
+            <label style={{ fontSize:11, fontWeight:700, color:C.textMid, letterSpacing:".4px", textTransform:"uppercase" }}>Note</label>
+            <textarea value={form.report_note_body} onChange={e=>set("report_note_body")(e.target.value.slice(0,500))} maxLength={500}
+              placeholder="e.g. The next term resumes on Monday, 6th January 2026. Fees are due before resumption."
+              style={{ width:"100%", minHeight:64, marginTop:4, padding:"9px 12px", borderRadius:8, border:`1px solid ${C.border}`, fontSize:13, fontFamily:"inherit", outline:"none", resize:"vertical", boxSizing:"border-box" }}/>
+            <div style={{ fontSize:10.5, color:C.textMuted, marginTop:3, textAlign:"right" }}>{(form.report_note_body||"").length}/500</div>
+          </div>
+        </div>
 
         <div style={{ marginTop:16, display:"flex", gap:10, alignItems:"center" }}>
           <Btn onClick={save} variant="primary" disabled={loading || saving}>{saving ? "Saving…" : "💾 Save Report Card Settings"}</Btn>
