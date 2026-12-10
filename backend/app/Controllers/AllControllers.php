@@ -718,6 +718,61 @@ class GradeController {
         respond(self::effectiveCaTypes((int)$user['school_id'], $classId, true));
     }
 
+    // Score-entry readiness for one class in one term: is every offered subject fully
+    // scored (every active student has a score for every enabled CA component AND the
+    // exam)? Used before a report-card-release broadcast to warn about gaps. Returns
+    // { class_id, class_name, students, subjects, complete, issues:[{subject,missing,detail}] }.
+    public static function classReadiness(int $sid, int $classId, int $termId): array {
+        $cls = DB::one('SELECT id,name FROM classes WHERE id=? AND school_id=? AND deleted_at IS NULL', [$classId, $sid]);
+        $out = ['class_id' => $classId, 'class_name' => $cls['name'] ?? ('Class #' . $classId),
+                'students' => 0, 'subjects' => 0, 'complete' => false, 'issues' => []];
+        if (!$cls) { $out['issues'][] = ['subject' => '', 'missing' => 0, 'detail' => 'Class not found']; return $out; }
+
+        $students = DB::query('SELECT id FROM students WHERE class_id=? AND deleted_at IS NULL', [$classId]);
+        $N = count($students);
+        $out['students'] = $N;
+        if ($N === 0) { $out['issues'][] = ['subject' => '', 'missing' => 0, 'detail' => 'No students enrolled']; return $out; }
+
+        // Subjects the class offers (its curriculum).
+        $subjects = DB::query(
+            'SELECT sub.id, sub.name FROM class_subjects cs JOIN subjects sub ON sub.id=cs.subject_id
+              WHERE cs.class_id=? AND sub.deleted_at IS NULL ORDER BY sub.name', [$classId]);
+        $out['subjects'] = count($subjects);
+        if (!$subjects) { $out['issues'][] = ['subject' => '', 'missing' => 0, 'detail' => 'No subjects mapped to this class']; return $out; }
+
+        // Enabled components for this class (CA pieces + the exam). Completeness means
+        // every student has a score for every one of these, per subject.
+        $components = self::effectiveCaTypes($sid, $classId, true);
+        if (!$components) { $out['issues'][] = ['subject' => '', 'missing' => 0, 'detail' => 'No grading components configured']; return $out; }
+
+        // How many distinct students have a score for each (subject, component)?
+        $counts = [];   // [subject_id][ca_type_id] = distinct students scored
+        foreach (DB::query(
+            'SELECT g.subject_id, g.ca_type_id, COUNT(DISTINCT g.student_id) cnt
+               FROM grades g JOIN students s ON s.id=g.student_id
+              WHERE s.class_id=? AND g.term_id=? AND s.deleted_at IS NULL
+              GROUP BY g.subject_id, g.ca_type_id', [$classId, $termId]) as $r) {
+            $counts[(int)$r['subject_id']][(int)$r['ca_type_id']] = (int)$r['cnt'];
+        }
+
+        foreach ($subjects as $sub) {
+            $su = (int)$sub['id'];
+            $missLabels = []; $missTotal = 0; $any = false;
+            foreach ($components as $ct) {
+                $have = $counts[$su][(int)$ct['id']] ?? 0;
+                if ($have > 0) $any = true;
+                $miss = $N - $have;
+                if ($miss > 0) { $missLabels[] = $ct['label'] . ' (' . $miss . ')'; $missTotal += $miss; }
+            }
+            if ($missTotal > 0) {
+                $detail = $any ? ('missing ' . implode(', ', $missLabels)) : 'no scores entered yet';
+                $out['issues'][] = ['subject' => $sub['name'], 'missing' => $missTotal, 'detail' => $detail];
+            }
+        }
+        $out['complete'] = count($out['issues']) === 0;
+        return $out;
+    }
+
     // All components (incl. disabled) for the CA Settings editor — for the default set
     // (?class_id omitted) or a class's own set (falls back to the default as a template
     // when the class has no override yet).
@@ -1592,6 +1647,23 @@ class FeeController {
             DB::conn()->commit();
             respond(['recorded'=>true]);
         } catch (Throwable $e) { DB::conn()->rollBack(); throw $e; }
+    }
+
+    // Delete an invoice (and any recorded payments against it). Admin/accountant
+    // only; scoped to the caller's school. Used to remove a wrongly-billed invoice.
+    public static function deleteInvoice(array $user, int $id): void {
+        self::assertCanManage($user);
+        $sid = (int)$user['school_id'];
+        if (!DB::one('SELECT i.id FROM invoices i JOIN students s ON s.id=i.student_id JOIN users u ON u.id=s.user_id
+                       WHERE i.id=? AND u.school_id=?', [$id, $sid]))
+            respond(null, 404, 'Invoice not found.');
+        DB::conn()->beginTransaction();
+        try {
+            DB::run('DELETE FROM payments WHERE invoice_id=?', [$id]);
+            DB::run('DELETE FROM invoices WHERE id=?', [$id]);
+            DB::conn()->commit();
+        } catch (\Throwable $e) { DB::conn()->rollBack(); throw $e; }
+        respond(['deleted' => true]);
     }
 
     public static function expenses(array $user): void {
@@ -2521,14 +2593,49 @@ class MessagingController {
         $b = body();
         $id = DB::exec('INSERT INTO messages (school_id,sender_id,subject,body,type) VALUES (?,?,?,?,?)',
             [(int)$user['school_id'],(int)$user['id'],$b['subject']??null,$b['body'],$b['type']??'direct']);
+        $ids = [];
         foreach ((array)($b['recipient_ids']??[]) as $rid) {
             DB::exec('INSERT INTO message_recipients (message_id,recipient_id) VALUES (?,?)',[$id,(int)$rid]);
+            $ids[] = (int)$rid;
         }
+        // Give each recipient an in-app notification so it surfaces on their bell.
+        $subject = trim((string)($b['subject'] ?? '')) ?: 'New message';
+        $preview = mb_substr(trim((string)($b['body'] ?? '')), 0, 160);
+        self::pushMany($ids, $subject, $preview, 'message');
         respond(['id'=>$id],201,'Message sent');
     }
 
+    // Bulk-insert one in-app notification per user id (deduped, invalid ids dropped).
+    // Returns the number of notifications actually written. Used by direct messages
+    // and by the admin broadcasts (CommunicationController).
+    public static function pushMany(array $userIds, string $title, string $body, string $type = 'info'): int {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $userIds), fn($v) => $v > 0)));
+        if (!$ids) return 0;
+        $title = mb_substr($title, 0, 255);
+        foreach ($ids as $uid) {
+            DB::run('INSERT INTO notifications (user_id,title,body,type) VALUES (?,?,?,?)', [$uid, $title, $body, $type]);
+        }
+        return count($ids);
+    }
+
+    // GET /notifications — the logged-in user's latest notifications + unread count.
     public static function notifications(array $user): void {
-        respond(DB::query('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 20',[(int)$user['id']]));
+        $uid    = (int)$user['id'];
+        $items  = DB::query('SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', [$uid]);
+        $unread = (int)(DB::one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', [$uid])['c'] ?? 0);
+        respond(['items' => $items, 'unread' => $unread]);
+    }
+
+    // PUT /notifications/{id} — mark one of the user's notifications read.
+    public static function markRead(array $user, int $id): void {
+        DB::run('UPDATE notifications SET is_read=1 WHERE id=? AND user_id=?', [$id, (int)$user['id']]);
+        respond(['id' => $id, 'is_read' => 1]);
+    }
+
+    // POST /notifications/mark-all-read — clear the user's unread badge.
+    public static function markAllRead(array $user): void {
+        DB::run('UPDATE notifications SET is_read=1 WHERE user_id=? AND is_read=0', [(int)$user['id']]);
+        respond(['ok' => true]);
     }
 }
 
@@ -3738,6 +3845,16 @@ class CommunicationController {
              VALUES (?,?,?,?,?,?,?,?,?)',
             [$sid, (int)$user['id'], $kind, $eventId, $subject, $message, $audience, $classId, implode(',', $channels)]);
 
+        // In-app: insert a bell notification for each matching user account — the
+        // staff users for a staff audience, or the students + their linked parents
+        // for a guardian audience.
+        $sentInApp = 0;
+        if (in_array('in_app', $channels, true)) {
+            $sentInApp = MessagingController::pushMany(
+                self::recipientUserIds($sid, $audience, $classId),
+                $mailSubj, $message, $kind === 'reminder' ? 'reminder' : 'notice');
+        }
+
         $sentEmail = 0; $sentWa = 0; $failed = 0; $skipped = 0;
         foreach ($people as $p) {
             if ($wantEmail) {
@@ -3765,8 +3882,32 @@ class CommunicationController {
         }
         DB::run('UPDATE communications SET recipients=?, sent_email=?, sent_whatsapp=?, failed=?, skipped=? WHERE id=?',
             [count($people), $sentEmail, $sentWa, $failed, $skipped, $cid]);
+        // sent_in_app is added by migration 023; tolerate its absence so in-app
+        // delivery still works (and is logged) on a not-yet-migrated database.
+        try { DB::run('UPDATE communications SET sent_in_app=? WHERE id=?', [$sentInApp, $cid]); } catch (\Throwable $e) {}
         return ['id' => $cid, 'recipients' => count($people), 'sent_email' => $sentEmail, 'sent_whatsapp' => $sentWa,
-                'failed' => $failed, 'skipped' => $skipped, 'whatsapp_configured' => $tw !== null];
+                'sent_in_app' => $sentInApp, 'failed' => $failed, 'skipped' => $skipped, 'whatsapp_configured' => $tw !== null];
+    }
+
+    // Resolve an audience to USER account ids (for in-app notifications). Guardian
+    // audiences reach the students themselves plus any linked parent accounts.
+    private static function recipientUserIds(int $sid, string $audience, ?int $classId): array {
+        if ($audience === 'all_staff') {
+            return array_map('intval', array_column(DB::query(
+                "SELECT id FROM users WHERE school_id=? AND deleted_at IS NULL AND is_active=1
+                    AND role IN ('school_admin','teacher','accountant')", [$sid]), 'id'));
+        }
+        $where = 's.deleted_at IS NULL AND u.school_id=?'; $params = [$sid];
+        if ($audience === 'class_guardians') {
+            if (!$classId) respond(null, 422, 'Pick a class for a single-class audience.');
+            $where .= ' AND s.class_id=?'; $params[] = $classId;
+        }
+        $studentUsers = array_map('intval', array_column(DB::query(
+            "SELECT u.id FROM students s JOIN users u ON u.id=s.user_id WHERE $where", $params), 'id'));
+        $parentUsers = array_map('intval', array_column(DB::query(
+            "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
+               JOIN users u ON u.id=s.user_id WHERE $where", $params), 'id'));
+        return array_merge($studentUsers, $parentUsers);
     }
 
     private static function logRecipient(int $cid, string $name, string $channel, string $dest, string $status, ?string $err): void {
@@ -3775,8 +3916,9 @@ class CommunicationController {
     }
 
     private static function summaryMsg(array $r): string {
-        if ((int)$r['recipients'] === 0) return 'No recipients matched that audience.';
+        if ((int)$r['recipients'] === 0 && (int)($r['sent_in_app'] ?? 0) === 0) return 'No recipients matched that audience.';
         $bits = [];
+        if ($r['sent_in_app'] ?? 0)  $bits[] = $r['sent_in_app'] . ' in-app';
         if ($r['sent_email'])    $bits[] = $r['sent_email'] . ' email';
         if ($r['sent_whatsapp']) $bits[] = $r['sent_whatsapp'] . ' WhatsApp';
         $head = $bits ? ('Sent ' . implode(' + ', $bits)) : 'Nothing delivered';
@@ -3793,10 +3935,10 @@ class CommunicationController {
         $message  = trim((string)($b['body'] ?? $b['message'] ?? ''));
         $audience = (string)($b['audience'] ?? '');
         $classId  = isset($b['class_id']) && $b['class_id'] !== '' ? (int)$b['class_id'] : null;
-        $channels = array_values(array_intersect(['email', 'whatsapp'], (array)($b['channels'] ?? ['email'])));
+        $channels = array_values(array_intersect(['in_app', 'email', 'whatsapp'], (array)($b['channels'] ?? ['email'])));
         if ($message === '')                           respond(null, 422, 'Message body is required.');
         if (!in_array($audience, self::AUDIENCES, true)) respond(null, 422, 'Choose a valid audience.');
-        if (!$channels)                                respond(null, 422, 'Choose at least one channel (email or WhatsApp).');
+        if (!$channels)                                respond(null, 422, 'Choose at least one channel (in-app, email or WhatsApp).');
         $res = self::dispatch($user, $subject, $message, $audience, $classId, $channels, 'notice');
         respond($res, 201, self::summaryMsg($res));
     }
@@ -3808,6 +3950,163 @@ class CommunicationController {
             "SELECT c.*, CONCAT(u.first_name,' ',u.last_name) sender, cl.name class_name
                FROM communications c LEFT JOIN users u ON u.id=c.sender_id LEFT JOIN classes cl ON cl.id=c.class_id
               WHERE c.school_id=? ORDER BY c.id DESC LIMIT 50", [(int)$user['school_id']]));
+    }
+
+    // Resolve a term id (or fall back to the school's current term). Returns {id,name}.
+    private static function resolveTerm(int $sid, int $wantId): array {
+        if ($wantId > 0) {
+            $t = DB::one('SELECT t.id, t.name FROM terms t JOIN academic_years ay ON ay.id=t.academic_year_id
+                           WHERE t.id=? AND ay.school_id=?', [$wantId, $sid]);
+            if ($t) return ['id' => (int)$t['id'], 'name' => $t['name']];
+        }
+        $t = DB::one('SELECT t.id, t.name FROM terms t JOIN academic_years ay ON ay.id=t.academic_year_id
+                       WHERE ay.school_id=? ORDER BY t.is_current DESC, t.id DESC LIMIT 1', [$sid]);
+        return $t ? ['id' => (int)$t['id'], 'name' => $t['name']] : ['id' => 0, 'name' => ''];
+    }
+
+    // GET /communications/report-card-readiness?term_id= — per-class score-entry
+    // readiness for the term, so the UI can show which classes are safe to release.
+    public static function reportCardReadiness(array $user): void {
+        Perm::assertAdmin($user);
+        $sid  = (int)$user['school_id'];
+        $term = self::resolveTerm($sid, isset($_GET['term_id']) ? (int)$_GET['term_id'] : 0);
+        $out  = [];
+        if ($term['id']) {
+            foreach (DB::query('SELECT id FROM classes WHERE school_id=? AND deleted_at IS NULL ORDER BY name', [$sid]) as $c) {
+                $out[] = GradeController::classReadiness($sid, (int)$c['id'], $term['id']);
+            }
+        }
+        respond(['term' => $term, 'classes' => $out]);
+    }
+
+    // Shared external (email + WhatsApp) delivery loop. Used by report-card broadcasts.
+    private static function deliverExternal(int $cid, array $people, bool $wantEmail, bool $wantWa,
+                                            array $school, string $mailSubj, string $html, string $plain): array {
+        $tw      = $wantWa ? Notify::twilioConfig() : null;
+        $country = (string)($tw['default_country'] ?? '234');
+        $sentEmail = 0; $sentWa = 0; $failed = 0; $skipped = 0;
+        foreach ($people as $p) {
+            if ($wantEmail) {
+                $to = trim((string)($p['email'] ?? ''));
+                if ($to === '' || !filter_var($to, FILTER_VALIDATE_EMAIL)) {
+                    self::logRecipient($cid, $p['name'] ?? '', 'email', $to, 'skipped', 'No valid email on file'); $skipped++;
+                } else {
+                    [$ok, $err] = Notify::email($to, $mailSubj, $html, $school);
+                    self::logRecipient($cid, $p['name'] ?? '', 'email', $to, $ok ? 'sent' : 'failed', $err);
+                    $ok ? $sentEmail++ : $failed++;
+                }
+            }
+            if ($wantWa) {
+                $e164 = Notify::toE164($p['phone'] ?? '', $country);
+                if (!$tw) {
+                    self::logRecipient($cid, $p['name'] ?? '', 'whatsapp', (string)($p['phone'] ?? ''), 'skipped', 'WhatsApp not configured'); $skipped++;
+                } elseif (!$e164) {
+                    self::logRecipient($cid, $p['name'] ?? '', 'whatsapp', (string)($p['phone'] ?? ''), 'skipped', 'No valid phone on file'); $skipped++;
+                } else {
+                    [$ok, $err] = Notify::whatsApp($tw, $e164, $plain);
+                    self::logRecipient($cid, $p['name'] ?? '', 'whatsapp', $e164, $ok ? 'sent' : 'failed', $err);
+                    $ok ? $sentWa++ : $failed++;
+                }
+            }
+        }
+        return ['sent_email' => $sentEmail, 'sent_whatsapp' => $sentWa, 'failed' => $failed, 'skipped' => $skipped];
+    }
+
+    // POST /communications/report-cards — notify students/parents that report cards
+    // for a term are available, across one or more classes, over in-app/email/WhatsApp.
+    // Warns (without sending) when a selected class has incomplete score entries,
+    // unless force=true.
+    public static function reportCards(array $user): void {
+        Perm::assertAdmin($user);
+        $sid = (int)$user['school_id'];
+        $b   = body();
+        $classIds = array_values(array_unique(array_filter(array_map('intval', (array)($b['class_ids'] ?? [])), fn($v) => $v > 0)));
+        $targets  = array_values(array_intersect(['students', 'parents'], (array)($b['targets'] ?? [])));
+        $channels = array_values(array_intersect(['in_app', 'email', 'whatsapp'], (array)($b['channels'] ?? ['in_app'])));
+        $force    = !empty($b['force']);
+        if (!$classIds) respond(null, 422, 'Pick at least one class.');
+        if (!$targets)  respond(null, 422, 'Choose who to notify (students and/or parents).');
+        if (!$channels) respond(null, 422, 'Choose at least one channel.');
+
+        $term = self::resolveTerm($sid, isset($b['term_id']) ? (int)$b['term_id'] : 0);
+        if (!$term['id']) respond(null, 422, 'No academic term is set up yet.');
+
+        // Readiness gate — warn (don't send) on incomplete classes unless forced.
+        $readiness = []; $incomplete = [];
+        foreach ($classIds as $c) {
+            $r = GradeController::classReadiness($sid, $c, $term['id']);
+            $readiness[] = $r;
+            if (!$r['complete']) $incomplete[] = $r;
+        }
+        if ($incomplete && !$force) {
+            respond(['incomplete' => true, 'term' => $term, 'issues' => $incomplete, 'readiness' => $readiness],
+                    200, 'Some classes have incomplete score entries.');
+        }
+
+        $school  = DB::one('SELECT name,email FROM schools WHERE id=?', [$sid]) ?: ['name' => 'School'];
+        $subject = trim((string)($b['subject'] ?? '')) ?: ('Report Cards Released — ' . $term['name']);
+        $message = trim((string)($b['body'] ?? $b['message'] ?? ''))
+                   ?: ('The ' . $term['name'] . ' report cards are now available. Please log in to view and download the report card.');
+        $html    = Notify::htmlBody($school, $subject, $message);
+        $plain   = $subject . "\n\n" . $message;
+        $ph      = implode(',', array_fill(0, count($classIds), '?'));
+
+        // In-app recipients (user accounts): students and/or linked parents.
+        $inApp = [];
+        if (in_array('in_app', $channels, true)) {
+            if (in_array('students', $targets, true)) {
+                $inApp = array_merge($inApp, array_map('intval', array_column(DB::query(
+                    "SELECT u.id FROM students s JOIN users u ON u.id=s.user_id
+                      WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds), 'id')));
+            }
+            if (in_array('parents', $targets, true)) {
+                $inApp = array_merge($inApp, array_map('intval', array_column(DB::query(
+                    "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
+                      WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds), 'id')));
+            }
+        }
+
+        // Email/WhatsApp contacts: students' own, and/or guardian contacts on file.
+        $contacts = [];
+        if (in_array('email', $channels, true) || in_array('whatsapp', $channels, true)) {
+            if (in_array('students', $targets, true)) {
+                $contacts = array_merge($contacts, DB::query(
+                    "SELECT CONCAT(u.first_name,' ',u.last_name) name, u.email, u.phone
+                       FROM students s JOIN users u ON u.id=s.user_id
+                      WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds));
+            }
+            if (in_array('parents', $targets, true)) {
+                $contacts = array_merge($contacts, DB::query(
+                    "SELECT COALESCE(NULLIF(s.guardian_name,''), CONCAT(u.first_name,' ',u.last_name)) name,
+                            s.guardian_email email, s.guardian_phone phone
+                       FROM students s JOIN users u ON u.id=s.user_id
+                      WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds));
+            }
+        }
+
+        // kind stays within the existing ENUM('notice','reminder'); report-card
+        // broadcasts are marked by audience='report_cards' instead (no enum change).
+        $firstClass = count($classIds) === 1 ? $classIds[0] : null;
+        $cid = DB::exec(
+            'INSERT INTO communications (school_id,sender_id,kind,event_id,subject,body,audience,class_id,channels)
+             VALUES (?,?,?,?,?,?,?,?,?)',
+            [$sid, (int)$user['id'], 'notice', null, $subject, $message,
+             'report_cards', $firstClass, implode(',', $channels)]);
+
+        $sentInApp = in_array('in_app', $channels, true)
+            ? MessagingController::pushMany($inApp, $subject, $message, 'report_card') : 0;
+        $ext = self::deliverExternal($cid, $contacts,
+            in_array('email', $channels, true), in_array('whatsapp', $channels, true), $school, $subject, $html, $plain);
+
+        $recipients = max(count($contacts), count(array_unique($inApp)));
+        DB::run('UPDATE communications SET recipients=?, sent_email=?, sent_whatsapp=?, failed=?, skipped=? WHERE id=?',
+            [$recipients, $ext['sent_email'], $ext['sent_whatsapp'], $ext['failed'], $ext['skipped'], $cid]);
+        try { DB::run('UPDATE communications SET sent_in_app=? WHERE id=?', [$sentInApp, $cid]); } catch (\Throwable $e) {}
+
+        $res = ['id' => $cid, 'incomplete' => false, 'recipients' => $recipients, 'sent_in_app' => $sentInApp,
+                'sent_email' => $ext['sent_email'], 'sent_whatsapp' => $ext['sent_whatsapp'],
+                'failed' => $ext['failed'], 'skipped' => $ext['skipped'], 'forced' => (bool)$incomplete];
+        respond($res, 201, self::summaryMsg($res));
     }
 
     // ── Events ──────────────────────────────────────────────────────────────────

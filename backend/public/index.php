@@ -239,6 +239,9 @@ try {
     } elseif ($path === '/api/v1/fees/invoices' && $method === 'GET') {
         FeeController::invoices(authGuard());
 
+    } elseif ($path === '/api/v1/fees/invoices' && $id && $method === 'DELETE') {
+        FeeController::deleteInvoice(authGuard(), $id);
+
     } elseif ($path === '/api/v1/fees/payments' && $method === 'POST') {
         FeeController::recordPayment(authGuard());
 
@@ -513,6 +516,12 @@ try {
     } elseif ($path === '/api/v1/communications/audiences' && $method === 'GET') {
         CommunicationController::audiences(authGuard());
 
+    } elseif ($path === '/api/v1/communications/report-card-readiness' && $method === 'GET') {
+        CommunicationController::reportCardReadiness(authGuard());
+
+    } elseif ($path === '/api/v1/communications/report-cards' && $method === 'POST') {
+        CommunicationController::reportCards(authGuard());
+
     } elseif (preg_match('#^/api/v1/communications/events/(\d+)/remind$#', $path, $mcr) && $method === 'POST') {
         CommunicationController::sendReminder(authGuard(), (int)$mcr[1]);
 
@@ -562,6 +571,12 @@ try {
 
     } elseif ($path === '/api/v1/notifications' && $method === 'GET') {
         MessagingController::notifications(authGuard());
+
+    } elseif ($path === '/api/v1/notifications/mark-all-read' && $method === 'POST') {
+        MessagingController::markAllRead(authGuard());
+
+    } elseif ($path === '/api/v1/notifications' && $id && ($method === 'PUT' || $method === 'PATCH')) {
+        MessagingController::markRead(authGuard(), $id);
 
     // ── Admissions ────────────────────────────────────────────────────────────
     } elseif ($path === '/api/v1/admissions' && $method === 'GET') {

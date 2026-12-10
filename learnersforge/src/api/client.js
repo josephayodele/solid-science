@@ -122,6 +122,7 @@ export const deleteRemarkRange = id => api.delete(`/remark-ranges/${id}`);
 
 // ── Fees ──────────────────────────────────────────────────────────────────────
 export const getInvoices      = (params = {}) => api.get('/fees/invoices', { params });
+export const deleteInvoice    = id => api.delete(`/fees/invoices/${id}`);
 export const recordPayment    = data => api.post('/fees/payments', data);
 export const getExpenses      = () => api.get('/fees/expenses');
 export const addExpense       = data => api.post('/fees/expenses', data);
@@ -229,6 +230,9 @@ export const updateEvent         = (id, data) => api.put(`/communications/events
 export const deleteEvent         = id => api.delete(`/communications/events/${id}`);
 export const sendEventReminder   = (id, data) => api.post(`/communications/events/${id}/remind`, data);
 export const getParentPreview    = studentId => api.get(`/communications/parent-preview/${studentId}`);
+// Report-card release broadcasts: readiness check + send (in-app/email/WhatsApp).
+export const getReportCardReadiness = term_id => api.get('/communications/report-card-readiness', term_id ? { params: { term_id } } : undefined);
+export const sendReportCardBroadcast = data => api.post('/communications/report-cards', data);
 
 // ── Library ───────────────────────────────────────────────────────────────────
 export const getBooks      = () => api.get('/library/books');
@@ -241,6 +245,8 @@ export const returnBook    = loan_id => api.post('/library/return', { loan_id })
 export const getMessages     = () => api.get('/messages');
 export const sendMessage     = data => api.post('/messages', data);
 export const getNotifications = () => api.get('/notifications');
+export const markNotificationRead     = id => api.put(`/notifications/${id}`);
+export const markAllNotificationsRead  = () => api.post('/notifications/mark-all-read');
 
 // ── Admissions ────────────────────────────────────────────────────────────────
 export const getApplications   = () => api.get('/admissions');

@@ -19,12 +19,13 @@ import { getStudents, getDashboard, getReportCard, emailReportCards, getBroadshe
          getPerfAnalytics, getAttAnalytics, getFinanceAnalytics, getAdmissionAnalytics,
          getAssignments, createAssignment, updateAssignment, deleteAssignment, getAssignmentSubmissions, gradeAssignment, getMyOnlineAssignments, submitMyAssignment,
          getAudiences, getCommunications, sendCommunication, getEvents, saveEvent as apiSaveEvent, updateEvent, deleteEvent as apiDeleteEvent, sendEventReminder, getParentPreview,
-         getInvoices, recordPayment, getExpenses, addExpense, getPayroll as apiGetPayroll, getFeeSummary,
+         getReportCardReadiness, sendReportCardBroadcast,
+         getInvoices, deleteInvoice, recordPayment, getExpenses, addExpense, getPayroll as apiGetPayroll, getFeeSummary,
          getFeeStructures, createFeeStructure, updateFeeStructure, deleteFeeStructure, generateInvoices,
          getInventory, createItem, issueItem as apiIssueItem, restockItem as apiRestockItem,
          getHostels, getRooms, allocateRoom, getVisitors, logVisitor, createHostel, createRoom,
          getBooks, getLoans, createBook, issueBook, returnBook as apiReturnBook,
-         getMessages, sendMessage, getNotifications,
+         getMessages, sendMessage, getNotifications, markNotificationRead, markAllNotificationsRead,
          login as apiLogin } from "./api/client";
 
 // Map a backend student row (first_name/last_name/class_name/student_id …)
@@ -353,6 +354,83 @@ const Sidebar = ({active,onNav,collapsed,setCollapsed,school,isMobile,mobileOpen
 const TITLES={dashboard:"Dashboard",students:"Student Management",staff:"Staff Management",attendance:"Attendance",grades:"Grades & Report Cards",timetable:"Timetable",cbt:"CBT Exams","cbt-create":"Create Exam","cbt-take":"Take Exam","ai-tools":"AI Teaching Tools",fees:"Fees & Finance",messaging:"Messaging",hostel:"Hostel Management",inventory:"Inventory",library:"Library Management",settings:"Settings","admissions":"Admissions & Enrollment","academic-mgmt":"Academic Management","student-extras":"Student Records","transport":"Transport Management","certificates":"Certificates & ID Cards","multi-branch":"Multi-Branch Management","cms":"Website & CMS","hr":"HR Module","online-learning":"Online Assignments","communications":"Communications","analytics":"Reports & Analytics"};
 // Friendly labels for the role stored on the user record.
 const ROLE_LABELS={super_admin:"Super Admin",school_admin:"Administrator",teacher:"Teacher",student:"Student",parent:"Parent",accountant:"Accountant"};
+
+// Live notification bell — real unread count + dropdown, backed by /notifications.
+// Polls every 60s and refreshes when opened; clicking an item (or "Mark all read")
+// clears it both locally and on the server.
+const NotificationBell = () => {
+  const [items, setItems]     = useState([]);
+  const [unread, setUnread]   = useState(0);
+  const [open, setOpen]       = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const load = () => {
+    setLoading(true);
+    getNotifications()
+      .then(r => { const d = r?.data ?? r ?? {}; setItems(Array.isArray(d.items) ? d.items : []); setUnread(Number(d.unread) || 0); })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
+
+  const toggle = () => { const n = !open; setOpen(n); if (n) load(); };
+  const readOne = async it => {
+    if (it.is_read) return;
+    setItems(xs => xs.map(x => x.id === it.id ? { ...x, is_read:1 } : x)); setUnread(u => Math.max(0, u - 1));
+    try { await markNotificationRead(it.id); } catch (_) {}
+  };
+  const readAll = async () => {
+    setItems(xs => xs.map(x => ({ ...x, is_read:1 }))); setUnread(0);
+    try { await markAllNotificationsRead(); } catch (_) {}
+  };
+  const icon = t => ({ message:"💬", report_card:"🎓", reminder:"⏰", notice:"📣", info:"🔔" })[t] || "🔔";
+  const ago = ts => {
+    if (!ts) return "";
+    const d = new Date(String(ts).replace(" ", "T")); const s = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (s < 60) return "just now";
+    const m = Math.floor(s / 60); if (m < 60) return m + "m ago";
+    const h = Math.floor(m / 60); if (h < 24) return h + "h ago";
+    const dd = Math.floor(h / 24); if (dd < 7) return dd + "d ago";
+    return d.toLocaleDateString("en-GB", { day:"numeric", month:"short" });
+  };
+
+  return (
+    <div style={{ position:"relative" }}>
+      <button onClick={toggle} title="Notifications" style={{ background:"#F1F5F9", border:"none", borderRadius:8, padding:"6px 12px", fontSize:12, color:C.textMid, cursor:"pointer", display:"flex", alignItems:"center", gap:5 }}>
+        🔔{unread > 0 && <span style={{ background:C.coral, color:"#fff", borderRadius:"50%", minWidth:14, height:14, padding:"0 3px", fontSize:9, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700 }}>{unread > 99 ? "99+" : unread}</span>}
+      </button>
+      {open && (
+        <>
+          <div onClick={() => setOpen(false)} style={{ position:"fixed", inset:0, zIndex:40 }}/>
+          <div style={{ position:"absolute", right:0, top:"calc(100% + 8px)", width:340, maxWidth:"90vw", background:C.surface, border:`1px solid ${C.border}`, borderRadius:12, boxShadow:"0 12px 36px rgba(0,0,0,.16)", zIndex:41, overflow:"hidden" }}>
+            <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"11px 14px", borderBottom:`1px solid ${C.border}` }}>
+              <div style={{ fontSize:13, fontWeight:700 }}>Notifications{unread > 0 ? ` (${unread})` : ""}</div>
+              {unread > 0 && <button onClick={readAll} style={{ background:"none", border:"none", color:C.accentDark, fontSize:11, fontWeight:700, cursor:"pointer" }}>Mark all read</button>}
+            </div>
+            <div style={{ maxHeight:380, overflowY:"auto" }}>
+              {loading && items.length === 0 ? (
+                <div style={{ padding:"26px", textAlign:"center", fontSize:12, color:C.textMuted }}>Loading…</div>
+              ) : items.length === 0 ? (
+                <div style={{ padding:"30px 20px", textAlign:"center", fontSize:12.5, color:C.textMuted }}><div style={{ fontSize:26, marginBottom:6 }}>🔕</div>No notifications yet.</div>
+              ) : items.map(it => (
+                <div key={it.id} onClick={() => readOne(it)} style={{ display:"flex", gap:10, padding:"10px 14px", borderBottom:`1px solid ${C.border}`, cursor:"pointer", background:it.is_read ? "transparent" : C.accentLight }}>
+                  <span style={{ fontSize:16, flexShrink:0 }}>{icon(it.type)}</span>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    <div style={{ fontSize:12.5, fontWeight:it.is_read ? 600 : 700, color:C.text }}>{it.title}</div>
+                    {it.body && <div style={{ fontSize:11.5, color:C.textMid, marginTop:2, display:"-webkit-box", WebkitLineClamp:2, WebkitBoxOrient:"vertical", overflow:"hidden" }}>{it.body}</div>}
+                    <div style={{ fontSize:10.5, color:C.textMuted, marginTop:3 }}>{ago(it.created_at)}</div>
+                  </div>
+                  {!it.is_read && <span style={{ width:8, height:8, borderRadius:"50%", background:C.coral, flexShrink:0, marginTop:5 }}/>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const Topbar = ({page,onNav,onLogout,school,user,isMobile,onMenu}) => {
   const fullName=[user?.first_name,user?.last_name].filter(Boolean).join(" ").trim()
               || user?.name || user?.email || "User";
@@ -368,9 +446,7 @@ const Topbar = ({page,onNav,onLogout,school,user,isMobile,onMenu}) => {
       </div>
     </div>
     <div style={{display:"flex",alignItems:"center",gap:isMobile?6:12,flexShrink:0}}>
-      <button style={{background:"#F1F5F9",border:"none",borderRadius:8,padding:"6px 12px",fontSize:12,color:C.textMid,cursor:"pointer",display:"flex",alignItems:"center",gap:5}}>
-        🔔<span style={{background:C.coral,color:"#fff",borderRadius:"50%",width:14,height:14,fontSize:9,display:"flex",alignItems:"center",justifyContent:"center"}}>3</span>
-      </button>
+      <NotificationBell/>
       <div onClick={()=>onNav("settings")} style={{display:"flex",alignItems:"center",gap:9,cursor:"pointer",padding:"4px 10px",borderRadius:8,transition:"background .15s"}} onMouseEnter={e=>e.currentTarget.style.background="#F1F5F9"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
         <Avatar initials={initials} size={30} color={C.accent}/>
         {!isMobile&&<div style={{lineHeight:1.3}}>
@@ -4616,6 +4692,16 @@ const Fees = () => {
   const fullName = r => [r.first_name, r.last_name].filter(Boolean).join(" ");
   const EXP_CATS = ["salaries","utilities","maintenance","supplies","events","transport","medical","other"];
 
+  const removeInvoice = async iv => {
+    const paid = Number(iv.amount_paid) > 0;
+    const msg = paid
+      ? `Delete ${fullName(iv)}'s invoice? This also removes ${fmtNaira(iv.amount_paid)} in recorded payment(s). This cannot be undone.`
+      : `Delete ${fullName(iv)}'s invoice? This cannot be undone.`;
+    if (!window.confirm(msg)) return;
+    try { await deleteInvoice(iv.id); flash("Invoice deleted."); loadInvoices(); if (termId) loadSummary(termId); }
+    catch (e) { flash(e?.message || e?.data?.message || "Could not delete the invoice."); }
+  };
+
   const th = { padding:"10px 14px", textAlign:"left", fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", letterSpacing:".4px" };
   const empty = (icon, msg) => <Card style={{textAlign:"center",padding:"46px 16px"}}><div style={{fontSize:32,marginBottom:10}}>{icon}</div><div style={{fontSize:13,color:C.textMid}}>{msg}</div></Card>;
 
@@ -4684,7 +4770,12 @@ const Fees = () => {
                       <td style={{padding:"10px 14px",fontSize:12,fontFamily:"monospace",color:C.accentDark}}>{fmtNaira(iv.amount_paid)}</td>
                       <td style={{padding:"10px 14px",fontSize:12,fontFamily:"monospace",color:Number(iv.balance)>0?C.coral:C.textMuted}}>{fmtNaira(iv.balance)}</td>
                       <td style={{padding:"10px 14px"}}><Badge color={iv.status==="paid"?"green":iv.status==="partial"?"amber":"red"} size="sm">{iv.status}</Badge></td>
-                      <td style={{padding:"10px 14px"}}>{iv.status!=="paid" && <Btn size="sm" variant="secondary" onClick={()=>setPayFor(iv)}>Record</Btn>}</td>
+                      <td style={{padding:"10px 14px"}}>
+                        <div style={{display:"flex",gap:7,justifyContent:"flex-end"}}>
+                          {iv.status!=="paid" && <Btn size="sm" variant="secondary" onClick={()=>setPayFor(iv)}>Record</Btn>}
+                          <Btn size="sm" variant="ghost" title="Delete invoice" onClick={()=>removeInvoice(iv)}>🗑</Btn>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -4963,7 +5054,10 @@ const GenerateInvoicesModal = ({ terms, classes, defaultTermId, onClose, onDone,
             <Sel label="Class" value={classId} onChange={setClassId} options={classes.length?classes.map(c=>({value:String(c.id),label:c.name})):[{value:"",label:"No classes"}]}/>
           )}
           {scope==="student" && (
-            <Sel label="Student" value={studentId} onChange={setStudentId} options={students.length?students.map(s=>({value:String(s.id),label:s.name||s.student_id||s.id})):[{value:"",label:"— no students —"}]}/>
+            <>
+              <Sel label="Student" value={studentId} onChange={setStudentId} options={students.length?students.map(s=>({value:String(s.id),label:s.name||s.student_id||s.id})):[{value:"",label:"— no students —"}]}/>
+              <div style={{fontSize:11,color:C.textMuted,marginTop:-6}}>Bills only this student in {classes.find(c=>String(c.id)===String(classId))?.name||"the class"}. Set an amount below for a custom charge.</div>
+            </>
           )}
           <MultiSel label="Fee type — optional" values={feeTypes} onChange={setFeeTypes}
             options={FEE_TYPE_OPTS.map(t=>({value:t,label:t.charAt(0).toUpperCase()+t.slice(1)}))}
@@ -8465,7 +8559,167 @@ const SubmissionsView = ({ view, onBack, flash }) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 // 10. COMMUNICATION EXTRAS — SMS Notifications, Event Reminders, Parent Portal Preview
 // ═══════════════════════════════════════════════════════════════════════════════
-const AUD_LABELS = { all_guardians:"All Guardians", class_guardians:"Guardians of a Class", all_staff:"All Staff" };
+const AUD_LABELS = { all_guardians:"All Guardians", class_guardians:"Guardians of a Class", all_staff:"All Staff", report_cards:"Report Cards" };
+
+// Report-card release broadcast: pick classes (score-entry readiness shown per class),
+// choose students/parents + channels, then notify. Warns — and lets the admin send
+// anyway — when a selected class has incomplete score entries.
+const ReportCardBroadcast = ({ waOn, flash, onSent }) => {
+  const [data, setData]         = useState(null);   // { term, classes:[...] }
+  const [loading, setLoading]   = useState(true);
+  const [sel, setSel]           = useState(() => new Set());
+  const [targets, setTargets]   = useState({ students:true, parents:true });
+  const [channels, setChannels] = useState({ in_app:true, email:false, whatsapp:false });
+  const [subject, setSubject]   = useState("");
+  const [body, setBody]         = useState("");
+  const [sending, setSending]   = useState(false);
+  const [warn, setWarn]         = useState(null);   // { issues:[...], term }
+  const [result, setResult]     = useState(null);
+
+  const load = () => {
+    setLoading(true);
+    getReportCardReadiness().then(r => setData(r?.data ?? r ?? null)).catch(() => setData(null)).finally(() => setLoading(false));
+  };
+  useEffect(() => { load(); }, []);
+
+  const classes = data?.classes || [];
+  const term    = data?.term || null;
+  const completeCount = classes.filter(c => c.complete).length;
+
+  const toggle = id => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const selectAll      = () => setSel(new Set(classes.map(c => c.class_id)));
+  const selectComplete = () => setSel(new Set(classes.filter(c => c.complete).map(c => c.class_id)));
+  const clearSel       = () => setSel(new Set());
+
+  const doSend = async (force = false) => {
+    const class_ids = [...sel];
+    if (!class_ids.length) return flash("Select at least one class.");
+    const tgt   = Object.keys(targets).filter(k => targets[k]);
+    if (!tgt.length)   return flash("Choose students and/or parents.");
+    const chans = Object.keys(channels).filter(k => channels[k]);
+    if (!chans.length) return flash("Choose at least one channel.");
+    setSending(true); setResult(null);
+    try {
+      const r = await sendReportCardBroadcast({ class_ids, targets:tgt, channels:chans, term_id:term?.id, subject, body, force });
+      const d = r?.data ?? r;
+      if (d?.incomplete) { setWarn({ issues:d.issues || [], term:d.term }); setSending(false); return; }
+      setWarn(null); setResult(d); flash(r?.message || "Report-card notifications sent.");
+      load(); onSent && onSent();
+    } catch (e) { flash(e?.message || e?.data?.message || "Could not send the broadcast."); }
+    finally { setSending(false); }
+  };
+
+  if (loading) return <Card style={{textAlign:"center",color:C.textMuted,padding:"44px"}}>Loading classes…</Card>;
+  if (!term?.id) return <Card style={{textAlign:"center",padding:"40px"}}><div style={{fontSize:30,marginBottom:8}}>🎓</div><div style={{fontSize:14,fontWeight:700,marginBottom:4}}>No academic term set up</div><div style={{fontSize:12.5,color:C.textMid}}>Create a session &amp; term in Settings first.</div></Card>;
+
+  return (
+    <div>
+      <div style={{display:"grid",gridTemplateColumns:"minmax(0,1.2fr) minmax(0,1fr)",gap:14,alignItems:"start"}}>
+        <Card>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6,flexWrap:"wrap",gap:8}}>
+            <div style={{fontSize:14,fontWeight:800}}>Select classes</div>
+            <div style={{fontSize:11.5,color:C.textMid}}>Term: <b style={{color:C.text}}>{term.name}</b> · {completeCount}/{classes.length} fully scored</div>
+          </div>
+          <div style={{display:"flex",gap:8,marginBottom:10,flexWrap:"wrap"}}>
+            <Btn size="sm" variant="secondary" onClick={selectAll}>Select all</Btn>
+            <Btn size="sm" variant="secondary" onClick={selectComplete}>Select ready</Btn>
+            <Btn size="sm" variant="ghost" onClick={clearSel}>Clear</Btn>
+          </div>
+          {classes.length===0 ? (
+            <div style={{padding:"24px",textAlign:"center",fontSize:12.5,color:C.textMuted}}>No classes yet.</div>
+          ) : (
+            <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:470,overflowY:"auto"}}>
+              {classes.map(c => {
+                const on = sel.has(c.class_id);
+                return (
+                  <div key={c.class_id} onClick={()=>toggle(c.class_id)} style={{border:`1px solid ${on?C.accent:C.border}`,background:on?C.accentLight:C.surface,borderRadius:10,padding:"9px 12px",cursor:"pointer"}}>
+                    <div style={{display:"flex",alignItems:"center",gap:9}}>
+                      <input type="checkbox" readOnly checked={on} style={{width:15,height:15,pointerEvents:"none"}}/>
+                      <div style={{flex:1,minWidth:0}}>
+                        <div style={{fontSize:13,fontWeight:700}}>{c.class_name}</div>
+                        <div style={{fontSize:10.5,color:C.textMuted}}>{c.students} student{c.students===1?"":"s"} · {c.subjects} subject{c.subjects===1?"":"s"}</div>
+                      </div>
+                      {c.complete
+                        ? <Badge color="green" size="sm">✓ Ready</Badge>
+                        : <Badge color="amber" size="sm">⚠ {c.issues.length} gap{c.issues.length===1?"":"s"}</Badge>}
+                    </div>
+                    {!c.complete && c.issues.length>0 && (
+                      <div style={{marginTop:7,paddingLeft:24,fontSize:11,color:C.textMid,lineHeight:1.6}}>
+                        {c.issues.map((is,i)=>(<div key={i}>• {is.subject?<b>{is.subject}</b>:null}{is.subject?" — ":""}{is.detail}</div>))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <div style={{fontSize:14,fontWeight:800,marginBottom:12}}>Notify about report cards</div>
+
+          <div style={{fontSize:11,fontWeight:700,color:C.textMid,letterSpacing:".4px",textTransform:"uppercase",marginBottom:6}}>Notify</div>
+          <div style={{display:"flex",gap:16,marginBottom:14,flexWrap:"wrap"}}>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}><input type="checkbox" checked={targets.students} onChange={e=>setTargets(t=>({...t,students:e.target.checked}))}/> 👨‍🎓 Students</label>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}><input type="checkbox" checked={targets.parents} onChange={e=>setTargets(t=>({...t,parents:e.target.checked}))}/> 👨‍👩‍👧 Parents</label>
+          </div>
+
+          <div style={{fontSize:11,fontWeight:700,color:C.textMid,letterSpacing:".4px",textTransform:"uppercase",marginBottom:6}}>Channels</div>
+          <div style={{display:"flex",gap:16,marginBottom:6,flexWrap:"wrap"}}>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}><input type="checkbox" checked={channels.in_app} onChange={e=>setChannels(c=>({...c,in_app:e.target.checked}))}/> 📱 In-app</label>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}><input type="checkbox" checked={channels.email} onChange={e=>setChannels(c=>({...c,email:e.target.checked}))}/> 📧 Email</label>
+            <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:waOn?"pointer":"not-allowed",opacity:waOn?1:.5}} title={waOn?"":"Add Twilio config on the server"}><input type="checkbox" disabled={!waOn} checked={channels.whatsapp} onChange={e=>setChannels(c=>({...c,whatsapp:e.target.checked}))}/> 💬 WhatsApp</label>
+          </div>
+          <div style={{fontSize:11,color:C.textMuted,marginBottom:14}}>In-app works now. Email &amp; WhatsApp are best-effort and aren't delivering reliably yet.</div>
+
+          <Input label="Subject (optional)" value={subject} onChange={setSubject} placeholder={`Report Cards Released — ${term.name}`}/>
+          <div style={{marginTop:11}}>
+            <label style={{fontSize:11,fontWeight:700,color:C.textMid,letterSpacing:".4px",textTransform:"uppercase"}}>Message (optional)</label>
+            <textarea value={body} onChange={e=>setBody(e.target.value)} placeholder={`The ${term.name} report cards are now available. Please log in to view and download the report card.`}
+              style={{width:"100%",minHeight:90,marginTop:4,padding:"10px 12px",borderRadius:8,border:`1px solid ${C.border}`,fontSize:13,fontFamily:"inherit",outline:"none",resize:"vertical",boxSizing:"border-box"}}/>
+          </div>
+
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:14,borderTop:`1px solid ${C.border}`,paddingTop:14,gap:10,flexWrap:"wrap"}}>
+            <div style={{fontSize:12.5,color:C.textMid}}>{sel.size} class{sel.size===1?"":"es"} selected</div>
+            <Btn variant="primary" onClick={()=>doSend(false)} disabled={sending}>{sending?"Sending…":"📤 Send Notifications"}</Btn>
+          </div>
+
+          {result && (
+            <div style={{marginTop:12,padding:"10px 12px",borderRadius:8,background:C.accentLight,fontSize:12,color:C.text,lineHeight:1.6}}>
+              ✓ Sent — <b>{result.sent_in_app||0}</b> in-app{result.sent_email?`, ${result.sent_email} email`:""}{result.sent_whatsapp?`, ${result.sent_whatsapp} WhatsApp`:""}{result.skipped?` · ${result.skipped} skipped`:""}{result.failed?` · ${result.failed} failed`:""}.
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {warn && (
+        <Modal title="⚠ Incomplete score entries" onClose={()=>setWarn(null)} width={520}>
+          <div style={{fontSize:13,color:C.textMid,marginBottom:12,lineHeight:1.6}}>
+            Some selected classes don't have complete score entries for <b>{warn.term?.name||term.name}</b>. You can finish entering scores first, or send the notifications anyway.
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:10,maxHeight:320,overflowY:"auto"}}>
+            {warn.issues.map((cl,i)=>(
+              <div key={i} style={{border:`1px solid ${C.border}`,borderRadius:9,padding:"9px 12px"}}>
+                <div style={{fontSize:13,fontWeight:700,marginBottom:4}}>{cl.class_name}</div>
+                {(cl.issues||[]).length===0 ? (
+                  <div style={{fontSize:12,color:C.textMuted}}>Not ready.</div>
+                ) : (
+                  <div style={{fontSize:11.5,color:C.textMid,lineHeight:1.7}}>
+                    {cl.issues.map((is,j)=>(<div key={j}>• {is.subject?<b>{is.subject}</b>:null}{is.subject?" — ":""}{is.detail}</div>))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div style={{display:"flex",justifyContent:"flex-end",gap:9,marginTop:16}}>
+            <Btn variant="secondary" onClick={()=>setWarn(null)} disabled={sending}>Cancel</Btn>
+            <Btn variant="primary" onClick={()=>doSend(true)} disabled={sending}>{sending?"Sending…":"Send anyway"}</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+};
 
 const Communications = () => {
   const [tab, setTab]         = useState("broadcast");
@@ -8482,7 +8736,7 @@ const Communications = () => {
   const [toast, setToast]     = useState("");
   const flash = m => { setToast(m); setTimeout(() => setToast(""), 3600); };
 
-  const [form, setForm] = useState({ audience:"all_guardians", class_id:"", subject:"", body:"", email:true, whatsapp:false });
+  const [form, setForm] = useState({ audience:"all_guardians", class_id:"", subject:"", body:"", in_app:true, email:true, whatsapp:false });
   const setF = patch => setForm(f => ({ ...f, ...patch }));
 
   const waOn    = !!aud?.whatsapp_configured;
@@ -8510,12 +8764,12 @@ const Communications = () => {
     if (a === "class_guardians") { const c = classes.find(c => String(c.id) === String(classId)); return c ? Number(c.students) : 0; }
     return aud?.all_guardians ?? 0;
   };
-  const channelsOf = f => [f.email && "email", f.whatsapp && "whatsapp"].filter(Boolean);
+  const channelsOf = f => [f.in_app && "in_app", f.email && "email", f.whatsapp && "whatsapp"].filter(Boolean);
 
   const submit = async () => {
     const chans = channelsOf(form);
     if (!form.body.trim())  return flash("Enter a message to send.");
-    if (chans.length === 0) return flash("Pick at least one channel (Email or WhatsApp).");
+    if (chans.length === 0) return flash("Pick at least one channel (In-app, Email or WhatsApp).");
     if (form.audience === "class_guardians" && !form.class_id) return flash("Pick a class for this audience.");
     setSending(true);
     try {
@@ -8543,12 +8797,12 @@ const Communications = () => {
     catch (e) { flash(e?.message || "Could not load preview."); }
   };
 
-  const chTag = ch => ch.split(",").map(c => c === "whatsapp" ? "💬" : "📧").join(" ");
+  const chTag = ch => (ch||"").split(",").filter(Boolean).map(c => c === "whatsapp" ? "💬" : c === "in_app" ? "📱" : "📧").join(" ");
   const naira = n => "₦" + Number(n || 0).toLocaleString();
 
   return (
     <div className="fi">
-      <Tabs tabs={[{id:"broadcast",label:"📣 Broadcast"},{id:"reminders",label:"⏰ Event Reminders"},{id:"parentportal",label:"👨‍👩‍👧 Parent Preview"}]} active={tab} onChange={setTab}/>
+      <Tabs tabs={[{id:"broadcast",label:"📣 Broadcast"},{id:"reportcards",label:"🎓 Report Cards"},{id:"reminders",label:"⏰ Event Reminders"},{id:"parentportal",label:"👨‍👩‍👧 Parent Preview"}]} active={tab} onChange={setTab}/>
       <div style={{marginTop:16}}>
         {loading ? <Card style={{textAlign:"center",color:C.textMuted,padding:"44px"}}>Loading communications…</Card> : <>
 
@@ -8581,6 +8835,9 @@ const Communications = () => {
 
                 <div style={{display:"flex",alignItems:"center",gap:18,margin:"14px 0 4px",flexWrap:"wrap"}}>
                   <div style={{fontSize:11,fontWeight:700,color:C.textMid,letterSpacing:".4px",textTransform:"uppercase"}}>Channels</div>
+                  <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}>
+                    <input type="checkbox" checked={form.in_app} onChange={e=>setF({in_app:e.target.checked})}/> 📱 In-app
+                  </label>
                   <label style={{display:"flex",alignItems:"center",gap:7,fontSize:13,cursor:"pointer"}}>
                     <input type="checkbox" checked={form.email} onChange={e=>setF({email:e.target.checked})}/> 📧 Email
                   </label>
@@ -8623,6 +8880,11 @@ const Communications = () => {
               </Card>
             </div>
           </div>
+        )}
+
+        {/* ── REPORT CARD RELEASE ────────────────────────────────────────── */}
+        {tab==="reportcards" && (
+          <ReportCardBroadcast waOn={waOn} flash={flash} onSent={loadHistory}/>
         )}
 
         {/* ── EVENT REMINDERS ────────────────────────────────────────────── */}
