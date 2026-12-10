@@ -1128,6 +1128,15 @@ class GradeController {
             $rn = DB::one('SELECT report_note_title, report_note_body FROM schools WHERE id=?',[(int)$user['school_id']]);
             if ($rn) { $school['report_note_title'] = $rn['report_note_title'] ?? null; $school['report_note_body'] = $rn['report_note_body'] ?? null; }
         } catch (\Throwable $e) { /* columns not migrated yet */ }
+        // Per-class override (migration 025): if THIS class has its own note body it
+        // replaces the school-wide one. Tolerates a pre-025 DB (keeps the school note).
+        try {
+            $cn = DB::one('SELECT report_note_title, report_note_body FROM classes WHERE id=?',[$classId]);
+            if ($cn && trim((string)($cn['report_note_body'] ?? '')) !== '') {
+                $school['report_note_title'] = $cn['report_note_title'] ?? null;
+                $school['report_note_body']  = $cn['report_note_body'];
+            }
+        } catch (\Throwable $e) { /* classes.report_note_* not migrated yet */ }
         $term   = DB::one('SELECT t.name,t.start_date,t.end_date,ay.name AS year FROM terms t JOIN academic_years ay ON ay.id=t.academic_year_id WHERE t.id=?',[$termId]);
         $cfg    = self::cgpaConfig((int)$user['school_id'], $classId);   // CGPA grading (opt-in, per class)
 
@@ -2700,6 +2709,14 @@ class SettingsController {
         try { $rn = DB::one('SELECT report_note_title, report_note_body FROM schools WHERE id=?', [$sid]);
               $r['report_note_title'] = $rn['report_note_title'] ?? null; $r['report_note_body'] = $rn['report_note_body'] ?? null; }
         catch (\Throwable $e) { $r['report_note_title'] = null; $r['report_note_body'] = null; }
+        // Per-class note overrides (migration 025) so Settings can edit each class's
+        // note. Tolerates a pre-025 DB (returns the class list with empty notes).
+        try { $r['report_note_classes'] = DB::query('SELECT id,name,report_note_title,report_note_body FROM classes WHERE school_id=? AND deleted_at IS NULL ORDER BY name',[$sid]); }
+        catch (\Throwable $e) {
+            $cls = DB::query('SELECT id,name FROM classes WHERE school_id=? AND deleted_at IS NULL ORDER BY name',[$sid]);
+            foreach ($cls as &$c) { $c['report_note_title'] = null; $c['report_note_body'] = null; } unset($c);
+            $r['report_note_classes'] = $cls;
+        }
         respond($r);
     }
 
@@ -2763,6 +2780,20 @@ class SettingsController {
         if ($rnSet) {
             try { DB::run('UPDATE schools SET '.implode(', ', $rnSet).' WHERE id=?', array_merge($rnVals, [$sid])); }
             catch (\Throwable $e) { /* report-note columns not migrated yet */ }
+        }
+        // Per-class note overrides (migration 025). The body carries report_note_classes
+        // = [{id,title,body}]; each class's note columns are updated (empty → NULL so the
+        // school-wide note is used again). Only applied when present; tolerates a pre-025 DB.
+        if (array_key_exists('report_note_classes', $b) && is_array($b['report_note_classes'])) {
+            try {
+                foreach ($b['report_note_classes'] as $cn) {
+                    $cid = (int)($cn['id'] ?? 0);
+                    if ($cid <= 0) continue;
+                    $ct = (trim((string)($cn['title'] ?? '')) === '') ? null : mb_substr(trim((string)$cn['title']), 0, 150);
+                    $cb = (trim((string)($cn['body']  ?? '')) === '') ? null : mb_substr(trim((string)$cn['body']),  0, 500);
+                    DB::run('UPDATE classes SET report_note_title=?, report_note_body=? WHERE id=? AND school_id=?', [$ct, $cb, $cid, $sid]);
+                }
+            } catch (\Throwable $e) { /* classes.report_note_* not migrated yet */ }
         }
         self::getSchool($user);   // respond with the fresh (migration-tolerant) row
     }

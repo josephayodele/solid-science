@@ -1788,7 +1788,14 @@ const ReportSheet = ({ rc }) => {
   // Every full sheet (>=17 rows) scales to the SAME physical height = 17*rowHeight*base,
   // so raising `base` enlarges the printed card uniformly; full sheets still fit one
   // page (the 280mm clip guards).
-  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (rc.behaviour?.length ? 2 : 0) + 2 + (noteBody ? 1 : 0);
+  // Behaviour prints as up to two fixed-width tables (affective + psychomotor);
+  // each table takes ~3 row-heights (section strip + wrapping header + value row,
+  // like the attendance block), so count each present domain as 3 rows. This makes
+  // the one-page zoom shrink enough that nothing is clipped off the bottom.
+  const behDomains = rc.behaviour?.length
+    ? ((rc.behaviour.some(b => b.domain === "affective") ? 1 : 0) + (rc.behaviour.some(b => b.domain !== "affective") ? 1 : 0))
+    : 0;
+  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (behDomains * 3) + 2 + (noteBody ? 1 : 0);
   const zoom = Math.max(0.4, Math.min(0.9, 0.86 * 17 / Math.max(rows, 17)));
   return (
     <div className="report-page">
@@ -1876,23 +1883,36 @@ const ReportSheet = ({ rc }) => {
           </tr>
         </tbody>
       </table>
-      {/* Behaviour — single horizontal table (traits as columns) */}
+      {/* Behaviour — split by domain into two FIXED-LAYOUT tables so any number of
+          traits wrap within the page width instead of overflowing off the right edge. */}
       <div style={{ marginBottom: hasAttendance ? 10 : 14 }}>
-        <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Affective Traits / Behavioural Assessment</div>
         {rc.behaviour?.length ? (
-          <table style={{ width:"100%", borderCollapse:"collapse" }}>
-            <thead>
-              <tr style={{ background:"#F8FAFC" }}>
-                {rc.behaviour.map((b,i) => <th key={i} style={{ ...rcThC, fontSize:9 }}>{b.trait}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                {rc.behaviour.map((b,i) => <td key={i} style={{ ...rcTdC, fontWeight:700 }}>{b.score != null ? `${b.score}/5` : (b.rating || "—")}</td>)}
-              </tr>
-            </tbody>
-          </table>
-        ) : <div style={{ padding:"14px 10px", fontSize:11, color:C.textMuted, textAlign:"center", border:`1px solid ${C.border}` }}>No behavioural records.</div>}
+          [["Affective Traits / Behavioural Assessment", "affective"], ["Psychomotor Skills", "psychomotor"]]
+            .map(([title, dom]) => [title, rc.behaviour.filter(b => dom === "affective" ? b.domain === "affective" : b.domain !== "affective")])
+            .filter(([, items]) => items.length)
+            .map(([title, items]) => (
+              <div key={title} style={{ marginBottom:8 }}>
+                <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>{title}</div>
+                <table style={{ width:"100%", borderCollapse:"collapse", tableLayout:"fixed" }}>
+                  <thead>
+                    <tr style={{ background:"#F8FAFC" }}>
+                      {items.map((b,i) => <th key={i} style={{ ...rcThC, fontSize:8.5, padding:"6px 3px", whiteSpace:"normal", lineHeight:1.15, wordBreak:"break-word" }}>{b.trait}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      {items.map((b,i) => <td key={i} style={{ ...rcTdC, fontWeight:700, fontSize:11.5, padding:"7px 3px" }}>{b.score != null ? `${b.score}/5` : (b.rating || "—")}</td>)}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            ))
+        ) : (
+          <>
+            <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Affective Traits / Behavioural Assessment</div>
+            <div style={{ padding:"14px 10px", fontSize:11, color:C.textMuted, textAlign:"center", border:`1px solid ${C.border}` }}>No behavioural records.</div>
+          </>
+        )}
       </div>
       {/* Attendance — single horizontal table */}
       {hasAttendance && (
@@ -6181,17 +6201,20 @@ const AcademicSessions = () => {
 };
 
 const Settings = () => {
-  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0, show_position:1, principal_signature_url:"", report_note_title:"", report_note_body:"" };
+  const empty = { name:"", code:"", address:"", phone:"", email:"", motto:"", term_system:"term", logo_url:"", cgpa_enabled:0, cgpa_scale:5, cgpa_bands:[], cgpa_classes:[], results_require_fees:0, show_position:1, principal_signature_url:"", report_note_title:"", report_note_body:"", report_note_classes:[] };
   const [form,    setForm]    = useState(empty);
   const [loading, setLoading] = useState(true);
   const [saving,  setSaving]  = useState(false);
   const [saved,   setSaved]   = useState(false);
   const [error,   setError]   = useState(null);
+  // Report-card custom note: which scope is being edited — 0 = all classes
+  // (school-wide default), or a class id for that class's override.
+  const [noteScope, setNoteScope] = useState(0);
   const set = k => v => setForm(p => ({ ...p, [k]: v }));
   // CGPA / grade-point grading helpers.
   const bandInput = { padding:"6px 9px", borderRadius:7, border:`1px solid ${C.border}`, fontSize:13, width:"100%", background:C.surface, color:C.text, outline:"none" };
   const defaultBandsFor = scale => { const s=Number(scale)||5; const step=s>=5?1:s/5; const p=i=>Math.max(0,Math.round((s-i*step)*100)/100); const mins=[70,60,50,45,40,0]; return ["A","B","C","D","E","F"].map((g,i)=>({ grade:g, min:mins[i], point:i===5?0:p(i) })); };
-  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0, show_position:Number(d?.show_position ?? 1), principal_signature_url:d?.principal_signature_url || "", report_note_title:d?.report_note_title || "", report_note_body:d?.report_note_body || "" }; };
+  const normSettings = d => { let bands=[]; try { bands = Array.isArray(d?.cgpa_bands) ? d.cgpa_bands : (d?.cgpa_bands ? JSON.parse(d.cgpa_bands) : []); } catch { bands=[]; } const classes = Array.isArray(d?.cgpa_classes) ? d.cgpa_classes.map(c=>({ id:Number(c.id), name:c.name, cgpa_enabled:Number(c.cgpa_enabled)||0 })) : []; return { ...empty, ...(d||{}), cgpa_enabled:Number(d?.cgpa_enabled)||0, cgpa_scale:Number(d?.cgpa_scale)||5, cgpa_bands:bands, cgpa_classes:classes, results_require_fees:Number(d?.results_require_fees)||0, show_position:Number(d?.show_position ?? 1), principal_signature_url:d?.principal_signature_url || "", report_note_title:d?.report_note_title || "", report_note_body:d?.report_note_body || "", report_note_classes:(Array.isArray(d?.report_note_classes) ? d.report_note_classes.map(c=>({ id:Number(c.id), name:c.name, report_note_title:c.report_note_title || "", report_note_body:c.report_note_body || "" })) : []) }; };
   const toggleClassCgpa = (id,on) => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>c.id===id?{ ...c, cgpa_enabled:on?1:0 }:c) }));
   const setAllClassesCgpa = on => setForm(p => ({ ...p, cgpa_classes:(p.cgpa_classes||[]).map(c=>({ ...c, cgpa_enabled:on?1:0 })) }));
   const setBand = (i,k,v) => setForm(p => { const b=[...(p.cgpa_bands||[])]; b[i]={ ...b[i], [k]: k==="grade"?v:(v===""?"":Number(v)) }; return { ...p, cgpa_bands:b }; });
@@ -6231,7 +6254,9 @@ const Settings = () => {
   const save = async () => {
     setSaving(true); setError(null); setSaved(false);
     try {
-      const payload = { ...form, cgpa_classes:(form.cgpa_classes||[]).filter(c=>Number(c.cgpa_enabled)).map(c=>c.id) };
+      const payload = { ...form,
+        cgpa_classes:(form.cgpa_classes||[]).filter(c=>Number(c.cgpa_enabled)).map(c=>c.id),
+        report_note_classes:(form.report_note_classes||[]).map(c=>({ id:c.id, title:c.report_note_title||"", body:c.report_note_body||"" })) };
       const res = await updateSchoolSettings(payload);
       setForm(normSettings(res?.data ?? form));
       window.dispatchEvent(new Event('lf-school-updated'));   // refresh sidebar/topbar name + logo
@@ -6240,6 +6265,16 @@ const Settings = () => {
       setError(err?.message || err?.data?.error || "Failed to save settings.");
     } finally { setSaving(false); }
   };
+
+  // Report-card note: scope-aware value + setters (school-wide, or a class override).
+  const rnClasses  = form.report_note_classes || [];
+  const rnCurClass = noteScope ? (rnClasses.find(c => c.id === noteScope) || null) : null;
+  const rnTitleVal = noteScope ? (rnCurClass?.report_note_title || "") : (form.report_note_title || "");
+  const rnBodyVal  = noteScope ? (rnCurClass?.report_note_body  || "") : (form.report_note_body  || "");
+  const setRnTitle = v => noteScope
+    ? setForm(p => ({ ...p, report_note_classes:(p.report_note_classes||[]).map(c => c.id === noteScope ? { ...c, report_note_title:v } : c) }))
+    : set("report_note_title")(v);
+  const setRnBody  = v => { const t = (v || "").slice(0, 500); if (noteScope) setForm(p => ({ ...p, report_note_classes:(p.report_note_classes||[]).map(c => c.id === noteScope ? { ...c, report_note_body:t } : c) })); else set("report_note_body")(t); };
 
   return (
     <div style={{ display:"grid", gridTemplateColumns:"180px 1fr", gap:16 }}>
@@ -6382,17 +6417,25 @@ const Settings = () => {
         </label>
         <div style={{ fontSize:11, color:C.textMuted, marginTop:6, marginLeft:25 }}>When off, the student's overall position in class and per-subject position are hidden from the printed report sheet.</div>
 
-        {/* Optional custom note printed below the report card */}
+        {/* Optional custom note printed below the report card — school-wide or per class */}
         <div style={{ marginTop:18, paddingTop:16, borderTop:`1px solid ${C.border}` }}>
           <div style={{ fontSize:12, fontWeight:700, color:C.textMid, marginBottom:3 }}>Custom note below the report card <span style={{ fontWeight:500, color:C.textMuted }}>(optional)</span></div>
-          <div style={{ fontSize:11, color:C.textMuted, marginBottom:10 }}>A short note (about a sentence) printed under the signatures on every report sheet — e.g. a resumption date or a word from the principal. Leave the note blank to print nothing.</div>
-          <Input label="Heading" value={form.report_note_title} onChange={set("report_note_title")} placeholder="e.g. Next Term Begins" maxLength={150}/>
+          <div style={{ fontSize:11, color:C.textMuted, marginBottom:10 }}>A short note (about a sentence) printed under the signatures on the report sheet — e.g. a resumption date or a word from the principal. Set one note for all classes, or override it for a specific class. Leave blank to print nothing.</div>
+          <Sel label="Applies to" value={String(noteScope)} onChange={v=>setNoteScope(Number(v))}
+            options={[{ value:"0", label:"All classes (school-wide default)" }, ...rnClasses.map(c=>({ value:String(c.id), label:c.report_note_body ? `${c.name} — custom note set` : c.name }))]}
+            style={{ marginBottom:10, maxWidth:360 }}/>
+          {noteScope>0 && (
+            <div style={{ fontSize:11, color:C.textMuted, marginBottom:10, background:C.accentLight, border:`1px solid ${C.border}`, borderRadius:7, padding:"7px 10px" }}>
+              {rnBodyVal ? `This note prints only on ${rnCurClass?.name || "this class"}'s report cards, replacing the school-wide note.` : `${rnCurClass?.name || "This class"} currently uses the school-wide note above. Type a note here to override it, or leave blank to keep the default.`}
+            </div>
+          )}
+          <Input label="Heading" value={rnTitleVal} onChange={setRnTitle} placeholder="e.g. Next Term Begins" maxLength={150}/>
           <div style={{ marginTop:10 }}>
-            <label style={{ fontSize:11, fontWeight:700, color:C.textMid, letterSpacing:".4px", textTransform:"uppercase" }}>Note</label>
-            <textarea value={form.report_note_body} onChange={e=>set("report_note_body")(e.target.value.slice(0,500))} maxLength={500}
+            <label style={{ fontSize:11, fontWeight:700, color:C.textMid, letterSpacing:".4px", textTransform:"uppercase" }}>Note {noteScope>0 ? `(${rnCurClass?.name || "class"})` : "(all classes)"}</label>
+            <textarea value={rnBodyVal} onChange={e=>setRnBody(e.target.value)} maxLength={500}
               placeholder="e.g. The next term resumes on Monday, 6th January 2026. Fees are due before resumption."
               style={{ width:"100%", minHeight:64, marginTop:4, padding:"9px 12px", borderRadius:8, border:`1px solid ${C.border}`, fontSize:13, fontFamily:"inherit", outline:"none", resize:"vertical", boxSizing:"border-box" }}/>
-            <div style={{ fontSize:10.5, color:C.textMuted, marginTop:3, textAlign:"right" }}>{(form.report_note_body||"").length}/500</div>
+            <div style={{ fontSize:10.5, color:C.textMuted, marginTop:3, textAlign:"right" }}>{(rnBodyVal||"").length}/500</div>
           </div>
         </div>
 
