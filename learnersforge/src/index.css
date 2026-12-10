@@ -184,13 +184,14 @@ code {
   /* Constrain the logo so the header never overflows the page. */
   .print-area img { max-height: 80px !important; width: auto !important; }
 
-  /* Compact each report sheet so a full 12-subject sheet fits one page
-     (on top of the zoom above). */
-  .report-sheet { font-size: 11px !important; padding: 10px 12px !important; }
+  /* Compact each report sheet so a full sheet (many subjects + both behaviour
+     tables + signatures + note + grading scale) fits ONE page. Tight cell padding
+     and small inter-section gaps shrink the HEIGHT without shrinking the fonts. */
+  .report-sheet { font-size: 11px !important; padding: 8px 10px !important; }
   .report-sheet th,
-  .report-sheet td { padding: 2px 5px !important; }
-  .report-sheet > div { margin-bottom: 6px !important; }
-  .report-sheet table { margin-bottom: 6px !important; }
+  .report-sheet td { padding: 1px 4px !important; line-height: 1.12 !important; }
+  .report-sheet > div { margin-bottom: 4px !important; }
+  .report-sheet table { margin-bottom: 4px !important; }
   .report-sheet div { min-height: 0 !important; }
 
   /* ID cards / certificates / admit cards: lay out across the page, keep each

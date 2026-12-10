@@ -1784,7 +1784,7 @@ const ReportSheet = ({ rc }) => {
   const hasAttendance = (rc.attendance?.total_days > 0) || (rc.attendance?.present > 0) || (rc.attendance?.absent > 0);
   // Print scale shrinks as the sheet gets taller (more subjects/traits) so it
   // always lands on ONE page; .report-page below clips as a last-resort guard.
-  // The +2 accounts for the signature footer, +1 more for the custom note when set.
+  // The +3 accounts for the comments + signature footer, +1 for the custom note.
   // Every full sheet (>=17 rows) scales to the SAME physical height = 17*rowHeight*base,
   // so raising `base` enlarges the printed card uniformly; full sheets still fit one
   // page (the 280mm clip guards).
@@ -1795,7 +1795,7 @@ const ReportSheet = ({ rc }) => {
   const behDomains = rc.behaviour?.length
     ? ((rc.behaviour.some(b => b.domain === "affective") ? 1 : 0) + (rc.behaviour.some(b => b.domain !== "affective") ? 1 : 0))
     : 0;
-  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (behDomains * 3) + 2 + (noteBody ? 1 : 0);
+  const rows = (rc.subjects?.length || 0) + (hasAttendance ? 3 : 0) + (behDomains * 3) + 3 + (noteBody ? 1 : 0);
   const zoom = Math.max(0.4, Math.min(0.9, 0.86 * 17 / Math.max(rows, 17)));
   return (
     <div className="report-page">
@@ -1892,16 +1892,16 @@ const ReportSheet = ({ rc }) => {
             .filter(([, items]) => items.length)
             .map(([title, items]) => (
               <div key={title} style={{ marginBottom:8 }}>
-                <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>{title}</div>
+                <div style={{ background:"#F8FAFC", padding:"4px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>{title}</div>
                 <table style={{ width:"100%", borderCollapse:"collapse", tableLayout:"fixed" }}>
                   <thead>
                     <tr style={{ background:"#F8FAFC" }}>
-                      {items.map((b,i) => <th key={i} style={{ ...rcThC, fontSize:8.5, padding:"6px 3px", whiteSpace:"normal", lineHeight:1.15, wordBreak:"break-word" }}>{b.trait}</th>)}
+                      {items.map((b,i) => <th key={i} style={{ ...rcThC, fontSize:8.5, padding:"3px 3px", whiteSpace:"normal", lineHeight:1.12, wordBreak:"break-word" }}>{b.trait}</th>)}
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
-                      {items.map((b,i) => <td key={i} style={{ ...rcTdC, fontWeight:700, fontSize:11.5, padding:"7px 3px" }}>{b.score != null ? `${b.score}/5` : (b.rating || "—")}</td>)}
+                      {items.map((b,i) => <td key={i} style={{ ...rcTdC, fontWeight:700, fontSize:11.5, padding:"3px 3px" }}>{b.score != null ? `${b.score}/5` : (b.rating || "—")}</td>)}
                     </tr>
                   </tbody>
                 </table>
@@ -1909,7 +1909,7 @@ const ReportSheet = ({ rc }) => {
             ))
         ) : (
           <>
-            <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Affective Traits / Behavioural Assessment</div>
+            <div style={{ background:"#F8FAFC", padding:"4px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Affective Traits / Behavioural Assessment</div>
             <div style={{ padding:"14px 10px", fontSize:11, color:C.textMuted, textAlign:"center", border:`1px solid ${C.border}` }}>No behavioural records.</div>
           </>
         )}
@@ -1917,7 +1917,7 @@ const ReportSheet = ({ rc }) => {
       {/* Attendance — single horizontal table */}
       {hasAttendance && (
         <div style={{ marginBottom:14 }}>
-          <div style={{ background:"#F8FAFC", padding:"7px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Attendance</div>
+          <div style={{ background:"#F8FAFC", padding:"4px 10px", fontSize:10, fontWeight:700, textTransform:"uppercase", border:`1px solid ${C.border}`, borderBottom:"none", borderTopLeftRadius:8, borderTopRightRadius:8 }}>Attendance</div>
           <table style={{ width:"100%", borderCollapse:"collapse" }}>
             <thead>
               <tr style={{ background:"#F8FAFC" }}>
@@ -1936,35 +1936,35 @@ const ReportSheet = ({ rc }) => {
         </div>
       )}
       {/* Comments */}
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:8 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:6 }}>
         {[["Class Teacher's Remark", rc.comments?.teacher_comment],["Head Teacher's Remark", rc.comments?.principal_comment]].map(([title,text]) => (
-          <div key={title} style={{ padding:"10px 12px", borderRadius:9, background:"#F8FAFC", border:`1px solid ${C.border}` }}>
-            <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", marginBottom:5 }}>{title}</div>
-            <div style={{ fontSize:12, lineHeight:1.6, color:C.textMid, minHeight:34 }}>{text || <span style={{ color:C.textMuted }}>—</span>}</div>
+          <div key={title} style={{ padding:"6px 10px", borderRadius:9, background:"#F8FAFC", border:`1px solid ${C.border}` }}>
+            <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", marginBottom:3 }}>{title}</div>
+            <div style={{ fontSize:12, lineHeight:1.45, color:C.textMid, minHeight:28 }}>{text || <span style={{ color:C.textMuted }}>—</span>}</div>
           </div>
         ))}
       </div>
       {/* Signatures — class teacher (blank line) + head teacher / principal
           (prints the uploaded signature image above the line, when set). */}
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:30, marginTop:16, marginBottom:4 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:30, marginTop:8, marginBottom:4 }}>
         {[["Class Teacher's Signature & Date", null],["Head Teacher / Principal's Signature", sigUrl]].map(([label, img]) => (
           <div key={label} style={{ textAlign:"center" }}>
-            <div style={{ height:44, overflow:"hidden", display:"flex", alignItems:"flex-end", justifyContent:"center" }}>
+            <div style={{ height:34, overflow:"hidden", display:"flex", alignItems:"flex-end", justifyContent:"center" }}>
               {img && <img src={img} alt="" style={{ height:"100%", width:"auto", maxWidth:"85%", objectFit:"contain" }}/>}
             </div>
-            <div style={{ borderTop:`1px solid ${C.text}`, paddingTop:4, fontSize:10, fontWeight:700, color:C.textMid, textTransform:"uppercase", letterSpacing:".3px" }}>{label}</div>
+            <div style={{ borderTop:`1px solid ${C.text}`, paddingTop:3, fontSize:10, fontWeight:700, color:C.textMid, textTransform:"uppercase", letterSpacing:".3px" }}>{label}</div>
           </div>
         ))}
       </div>
-      {/* Optional school-wide custom note (Settings → Report Card) */}
+      {/* Optional custom note (school-wide or per-class; Settings → Report Card) */}
       {noteBody && (
-        <div style={{ marginTop:12, padding:"9px 13px", borderRadius:9, background:C.accentLight, border:`1px solid ${C.border}` }}>
-          {noteTitle && <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", letterSpacing:".3px", marginBottom:3 }}>{noteTitle}</div>}
-          <div style={{ fontSize:11.5, lineHeight:1.6, color:C.textMid }}>{noteBody}</div>
+        <div style={{ marginTop:8, padding:"6px 12px", borderRadius:9, background:C.accentLight, border:`1px solid ${C.border}` }}>
+          {noteTitle && <div style={{ fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", letterSpacing:".3px", marginBottom:2 }}>{noteTitle}</div>}
+          <div style={{ fontSize:11.5, lineHeight:1.45, color:C.textMid }}>{noteBody}</div>
         </div>
       )}
       {/* Grading scale */}
-      <div style={{ fontSize:10, color:C.textMuted, borderTop:`1px solid ${C.border}`, paddingTop:8, marginTop:6 }}>
+      <div style={{ fontSize:10, color:C.textMuted, borderTop:`1px solid ${C.border}`, paddingTop:5, marginTop:4 }}>
         Grading Scale: A (70–100%) · B (60–69%) · C (50–59%) · D (45–49%) · E (40–44%) · F (0–39%)
       </div>
     </Card>
