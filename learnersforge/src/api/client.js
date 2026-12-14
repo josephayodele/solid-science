@@ -169,6 +169,10 @@ export const getMyReportCard  = term_id => api.get('/my/report-card', term_id ? 
 export const getParentChildren = () => api.get('/parent/children');
 export const getChildReportCard = (student_id, term_id) =>
   api.get(`/parent/children/${student_id}/report-card`, term_id ? { params: { term_id } } : undefined);
+// Student portal profile (also usable by parents for password change).
+export const getMyProfile     = () => api.get('/my/profile');
+export const updateMyProfile  = data => api.put('/my/profile', data);
+export const changeMyPassword = (current_password, new_password) => api.post('/my/change-password', { current_password, new_password });
 // Admin: parent/guardian login links (parent_students).
 export const getParentLinks   = () => api.get('/parents');
 export const createParentLink = data => api.post('/parents', data);

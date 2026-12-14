@@ -2629,10 +2629,14 @@ class MessagingController {
         $ids = array_values(array_unique(array_filter(array_map('intval', $userIds), fn($v) => $v > 0)));
         if (!$ids) return 0;
         $title = mb_substr($title, 0, 255);
+        $n = 0;
         foreach ($ids as $uid) {
-            DB::run('INSERT INTO notifications (user_id,title,body,type) VALUES (?,?,?,?)', [$uid, $title, $body, $type]);
+            // Per-row try/catch so one bad id (e.g. a stale FK) can't 500 the whole
+            // broadcast/message send; in-app delivery degrades to best-effort.
+            try { DB::run('INSERT INTO notifications (user_id,title,body,type) VALUES (?,?,?,?)', [$uid, $title, $body, $type]); $n++; }
+            catch (\Throwable $e) { /* skip a row that can't be written */ }
         }
-        return count($ids);
+        return $n;
     }
 
     // GET /notifications — the logged-in user's latest notifications + unread count.
@@ -3993,9 +3997,14 @@ class CommunicationController {
         }
         $studentUsers = array_map('intval', array_column(DB::query(
             "SELECT u.id FROM students s JOIN users u ON u.id=s.user_id WHERE $where", $params), 'id'));
-        $parentUsers = array_map('intval', array_column(DB::query(
-            "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
-               JOIN users u ON u.id=s.user_id WHERE $where", $params), 'id'));
+        // Linked parents (migration 019). Tolerate a DB where parent_students doesn't
+        // exist yet so an in-app broadcast still reaches the students (no 500).
+        $parentUsers = [];
+        try {
+            $parentUsers = array_map('intval', array_column(DB::query(
+                "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
+                   JOIN users u ON u.id=s.user_id WHERE $where", $params), 'id'));
+        } catch (\Throwable $e) { /* parent_students not migrated (019) → no parent recipients */ }
         return array_merge($studentUsers, $parentUsers);
     }
 
@@ -4149,9 +4158,13 @@ class CommunicationController {
                       WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds), 'id')));
             }
             if (in_array('parents', $targets, true)) {
-                $inApp = array_merge($inApp, array_map('intval', array_column(DB::query(
-                    "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
-                      WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds), 'id')));
+                // Tolerate a DB without parent_students (migration 019) — students
+                // still get their in-app notification instead of the request 500-ing.
+                try {
+                    $inApp = array_merge($inApp, array_map('intval', array_column(DB::query(
+                        "SELECT ps.parent_user_id id FROM parent_students ps JOIN students s ON s.id=ps.student_id
+                          WHERE s.class_id IN ($ph) AND s.deleted_at IS NULL", $classIds), 'id')));
+                } catch (\Throwable $e) { /* parent_students not migrated (019) */ }
             }
         }
 

@@ -15,6 +15,7 @@ import { getStudents, getDashboard, getReportCard, emailReportCards, getBroadshe
          getExamSubmissions, getSubmission, gradeSubmission,
          getMyExams, getMyExam, submitMyExam, getMyResults, getMyResultDetail, getPublicSchoolInfo,
          getMyReportCard, getParentChildren, getChildReportCard,
+         getMyProfile, updateMyProfile, changeMyPassword,
          getParentLinks, createParentLink, deleteParentLink,
          getRoutes, createRoute, updateRoute, deleteRoute, getTransportAssignments, assignTransport, unassignTransport, recordTransportFee,
          getStaffAttendance, saveStaffAttendance as apiSaveStaffAttendance, getLeave, requestLeave, decideLeave, getHrPayroll, savePayroll, markPayrollPaid,
@@ -9432,7 +9433,14 @@ const PortalReportCard = ({ user, school }) => {
       ) : !card ? (
         <Card style={{ textAlign:"center", padding:"48px 16px" }}><div style={{ fontSize:34, marginBottom:10 }}>🧾</div><div style={{ fontSize:15, fontWeight:700, marginBottom:6 }}>No report card yet</div><div style={{ fontSize:13, color:C.textMid }}>The report card will appear here once results are released for a term.</div></Card>
       ) : (
-        <ReportSheet rc={card}/>
+        <>
+          <div className="no-print" style={{ fontSize:11, color:C.textMuted, marginBottom:6, textAlign:"center" }}>Swipe the card sideways to see every column, or tap Download / Print for the full copy.</div>
+          {/* Horizontal scroll so the full-width A4 sheet never overflows the phone
+              screen; printing uses the sheet's own print layout, unaffected. */}
+          <div style={{ overflowX:"auto", WebkitOverflowScrolling:"touch", maxWidth:"100%", paddingBottom:4 }}>
+            <ReportSheet rc={card}/>
+          </div>
+        </>
       )}
     </div>
   );
@@ -9571,6 +9579,120 @@ const ParentLinks = () => {
   );
 };
 
+// Profile for the student / parent portal: account summary, editable contact
+// details (students) and a password change (both roles — the backend change-password
+// endpoint is role-agnostic). Parents also see their linked children.
+const PortalProfile = ({ user }) => {
+  const isParent = user?.role === "parent";
+  const [profile,  setProfile]  = useState(null);
+  const [children, setChildren] = useState([]);
+  const [form,     setForm]     = useState({ phone:"", address:"", guardian_phone:"", guardian_email:"", guardian_address:"" });
+  const [loading,  setLoading]  = useState(true);
+  const [saving,   setSaving]   = useState(false);
+  const [msg,      setMsg]      = useState("");
+  const [err,      setErr]      = useState("");
+  const [pw,       setPw]       = useState({ current_password:"", new_password:"", confirm:"" });
+  const [pwBusy,   setPwBusy]   = useState(false);
+  const [pwMsg,    setPwMsg]    = useState("");
+  const [pwErr,    setPwErr]    = useState("");
+
+  useEffect(() => {
+    if (isParent) {
+      getParentChildren().then(r => setChildren((r?.data ?? r) || [])).catch(() => {}).finally(() => setLoading(false));
+    } else {
+      getMyProfile()
+        .then(r => { const d = r?.data ?? r; setProfile(d); setForm({ phone:d?.phone || "", address:d?.address || "", guardian_phone:d?.guardian_phone || "", guardian_email:d?.guardian_email || "", guardian_address:d?.guardian_address || "" }); })
+        .catch(() => setErr("Could not load your profile."))
+        .finally(() => setLoading(false));
+    }
+  }, [isParent]);
+
+  const set = k => v => setForm(p => ({ ...p, [k]: v }));
+  const save = async () => {
+    setSaving(true); setErr(""); setMsg("");
+    try { await updateMyProfile(form); setMsg("Profile updated."); }
+    catch (e) { setErr(e?.data?.message || e?.message || "Could not update your profile."); }
+    finally { setSaving(false); }
+  };
+  const changePw = async () => {
+    setPwErr(""); setPwMsg("");
+    if ((pw.new_password || "").length < 6) { setPwErr("New password must be at least 6 characters."); return; }
+    if (pw.new_password !== pw.confirm)     { setPwErr("New password and confirmation do not match."); return; }
+    setPwBusy(true);
+    try { await changeMyPassword(pw.current_password, pw.new_password); setPwMsg("Password changed."); setPw({ current_password:"", new_password:"", confirm:"" }); }
+    catch (e) { setPwErr(e?.data?.message || e?.message || "Could not change your password."); }
+    finally { setPwBusy(false); }
+  };
+
+  const fullName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim();
+  const row = (label, value) => (
+    <div style={{ display:"flex", justifyContent:"space-between", gap:12, padding:"7px 0", borderBottom:`1px solid ${C.border}` }}>
+      <span style={{ fontSize:12, color:C.textMuted }}>{label}</span>
+      <span style={{ fontSize:12.5, fontWeight:600, textAlign:"right" }}>{value || "—"}</span>
+    </div>
+  );
+
+  if (loading) return <Card style={{ textAlign:"center", color:C.textMuted, fontSize:13, padding:"44px" }}>Loading your profile…</Card>;
+
+  return (
+    <div style={{ display:"grid", gap:16, maxWidth:720 }}>
+      <Card>
+        <div style={{ display:"flex", alignItems:"center", gap:14, marginBottom:14 }}>
+          <div style={{ width:52, height:52, borderRadius:"50%", background:C.accentLight, color:C.accentDark, display:"flex", alignItems:"center", justifyContent:"center", fontSize:20, fontWeight:800 }}>{(fullName[0] || "U").toUpperCase()}</div>
+          <div><div style={{ fontSize:16, fontWeight:800 }}>{fullName || "—"}</div><div style={{ fontSize:12, color:C.textMuted }}>{isParent ? "Parent / Guardian" : "Student"}</div></div>
+        </div>
+        {isParent ? (
+          <>
+            {row("Email", user?.email)}
+            {row("Linked children", children.length ? children.map(c => `${c.first_name} ${c.last_name}`).join(", ") : "None yet")}
+          </>
+        ) : (
+          <>
+            {row("Student ID", profile?.student_id)}
+            {row("Class", profile?.class_name)}
+            {row("Email", profile?.email)}
+            {row("Gender", profile?.gender)}
+            {row("Date of birth", profile?.date_of_birth)}
+            {row("Blood group", profile?.blood_group)}
+          </>
+        )}
+      </Card>
+
+      {!isParent && (
+        <Card>
+          <div style={{ fontSize:13, fontWeight:800, marginBottom:12 }}>Contact details</div>
+          <div style={{ display:"grid", gap:12 }}>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
+              <Input label="Phone" value={form.phone} onChange={set("phone")} placeholder="080…"/>
+              <Input label="Address" value={form.address} onChange={set("address")}/>
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
+              <Input label="Guardian phone" value={form.guardian_phone} onChange={set("guardian_phone")}/>
+              <Input label="Guardian email" value={form.guardian_email} onChange={set("guardian_email")}/>
+            </div>
+            <Input label="Guardian address" value={form.guardian_address} onChange={set("guardian_address")}/>
+            {err && <div style={{ fontSize:12, color:C.coral, fontWeight:600 }}>{err}</div>}
+            {msg && <div style={{ fontSize:12, color:C.accentDark, fontWeight:600 }}>{msg}</div>}
+            <div><Btn variant="primary" onClick={save} disabled={saving}>{saving ? "Saving…" : "💾 Save changes"}</Btn></div>
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <div style={{ fontSize:13, fontWeight:800, marginBottom:12 }}>Change password</div>
+        <div style={{ display:"grid", gap:12, maxWidth:420 }}>
+          <Input label="Current password" type="password" value={pw.current_password} onChange={v => setPw(p => ({ ...p, current_password:v }))}/>
+          <Input label="New password" type="password" value={pw.new_password} onChange={v => setPw(p => ({ ...p, new_password:v }))}/>
+          <Input label="Confirm new password" type="password" value={pw.confirm} onChange={v => setPw(p => ({ ...p, confirm:v }))}/>
+          {pwErr && <div style={{ fontSize:12, color:C.coral, fontWeight:600 }}>{pwErr}</div>}
+          {pwMsg && <div style={{ fontSize:12, color:C.accentDark, fontWeight:600 }}>{pwMsg}</div>}
+          <div><Btn variant="secondary" onClick={changePw} disabled={pwBusy}>{pwBusy ? "Updating…" : "🔒 Update password"}</Btn></div>
+        </div>
+      </Card>
+    </div>
+  );
+};
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // STUDENT PORTAL  — exam taking with saved, auto-scored submissions
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -9671,6 +9793,7 @@ const StudentPortal = ({ user, school, onLogout }) => {
         <div><div style={{ fontSize:14, fontWeight:700 }}>{brand}</div><div style={{ fontSize:11, color:C.textMuted }}>{isParent ? "Parent Portal" : "Student Portal"}</div></div>
       </div>
       <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+        <NotificationBell/>
         <div style={{ textAlign:"right" }}><div style={{ fontSize:13, fontWeight:600 }}>{user?.first_name} {user?.last_name}</div><div style={{ fontSize:11, color:C.textMuted }}>{isParent ? "Parent" : "Student"}</div></div>
         <Btn variant="secondary" size="sm" onClick={onLogout}>↩ Logout</Btn>
       </div>
@@ -9782,14 +9905,16 @@ const StudentPortal = ({ user, school, onLogout }) => {
       <div style={{ maxWidth:920, margin:"0 auto", padding:22 }}>
         <div className="no-print" style={{ display:"flex", gap:8, marginBottom:18, flexWrap:"wrap" }}>
           {(isParent
-             ? [["reportcard","🧾 Report Card"]]
-             : [["exams","📝 My Exams"],["results","📊 My Results"],["assignments","📚 Assignments"],["reportcard","🧾 Report Card"]]
+             ? [["reportcard","🧾 Report Card"],["profile","👤 Profile"]]
+             : [["exams","📝 My Exams"],["results","📊 My Results"],["assignments","📚 Assignments"],["reportcard","🧾 Report Card"],["profile","👤 Profile"]]
            ).map(([id,l]) => (
             <button key={id} onClick={() => { setTab(id); setReviewing(null); }} style={{ padding:"8px 16px", borderRadius:9, border:`1px solid ${tab===id?C.accent:C.border}`, background:tab===id?C.accentLight:C.surface, color:tab===id?C.accentDark:C.textMid, fontSize:13, fontWeight:600, cursor:"pointer" }}>{l}</button>
           ))}
         </div>
 
         {tab==="reportcard" && <PortalReportCard user={user} school={school}/>}
+
+        {tab==="profile" && <PortalProfile user={user}/>}
 
         {tab==="exams" && (loading ? (
           <Card style={{ textAlign:"center", color:C.textMuted, fontSize:13, padding:"44px" }}>Loading your exams…</Card>
