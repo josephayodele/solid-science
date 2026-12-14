@@ -169,6 +169,10 @@ export const getMyReportCard  = term_id => api.get('/my/report-card', term_id ? 
 export const getParentChildren = () => api.get('/parent/children');
 export const getChildReportCard = (student_id, term_id) =>
   api.get(`/parent/children/${student_id}/report-card`, term_id ? { params: { term_id } } : undefined);
+// Admin: parent/guardian login links (parent_students).
+export const getParentLinks   = () => api.get('/parents');
+export const createParentLink = data => api.post('/parents', data);
+export const deleteParentLink = id => api.delete(`/parents/${id}`);
 
 // ── Inventory ─────────────────────────────────────────────────────────────────
 export const getInventory    = (category = '') =>

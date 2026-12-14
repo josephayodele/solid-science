@@ -15,6 +15,7 @@ import { getStudents, getDashboard, getReportCard, emailReportCards, getBroadshe
          getExamSubmissions, getSubmission, gradeSubmission,
          getMyExams, getMyExam, submitMyExam, getMyResults, getMyResultDetail, getPublicSchoolInfo,
          getMyReportCard, getParentChildren, getChildReportCard,
+         getParentLinks, createParentLink, deleteParentLink,
          getRoutes, createRoute, updateRoute, deleteRoute, getTransportAssignments, assignTransport, unassignTransport, recordTransportFee,
          getStaffAttendance, saveStaffAttendance as apiSaveStaffAttendance, getLeave, requestLeave, decideLeave, getHrPayroll, savePayroll, markPayrollPaid,
          getPerfAnalytics, getAttAnalytics, getFinanceAnalytics, getAdmissionAnalytics,
@@ -279,6 +280,7 @@ const NAV=[
   {id:"admissions",   label:"Admissions",        icon:"📋",group:"enroll"},
   {id:"academic-mgmt",label:"Academic Mgmt",     icon:"📚",group:"enroll"},
   {id:"student-extras",label:"Student Records",  icon:"📂",group:"enroll"},
+  {id:"parent-links",  label:"Parent Logins",     icon:"👪",group:"enroll"},
   {id:"transport",    label:"Transport",          icon:"🚌",group:"ops"},
   {id:"certificates", label:"Certificates & IDs", icon:"🪪",group:"ops"},
   {id:"multi-branch", label:"Multi-Branch",       icon:"🏫",group:"ops"},
@@ -9437,6 +9439,139 @@ const PortalReportCard = ({ user, school }) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// PARENT / GUARDIAN LOGINS (admin) — link a parent account to student(s)
+// ═══════════════════════════════════════════════════════════════════════════════
+// Backend: GET /parents (links), POST /parents (find-or-create a role=parent user by
+// email, then link to a student), DELETE /parents/{id}. A linked parent can sign in
+// and view their child(ren)'s report card, fees and attendance in the portal.
+const ParentLinks = () => {
+  const [links,    setLinks]    = useState([]);
+  const [students, setStudents] = useState([]);
+  const [loading,  setLoading]  = useState(true);
+  const [q,        setQ]        = useState("");
+  const [modal,    setModal]    = useState(false);
+  const [busy,     setBusy]     = useState(false);
+  const [error,    setError]    = useState("");
+  const [flash,    setFlash]    = useState("");
+  const empty = { student_id:"", first_name:"", last_name:"", email:"", phone:"", password:"" };
+  const [form, setForm] = useState(empty);
+  const set = k => v => setForm(p => ({ ...p, [k]: v }));
+  const toast = m => { setFlash(m); setTimeout(() => setFlash(""), 4000); };
+
+  const load = () => { setLoading(true); getParentLinks().then(r => setLinks(arrOf(r))).catch(() => setLinks([])).finally(() => setLoading(false)); };
+  useEffect(() => {
+    load();
+    getStudents({ per_page:500, sort:"class" }).then(r => setStudents(arrOf(r, "students"))).catch(() => setStudents([]));
+  }, []);
+
+  const openAdd = () => { setForm(empty); setError(""); setModal(true); };
+
+  const submit = async () => {
+    if (!form.student_id)                     { setError("Select a student."); return; }
+    if (!form.first_name.trim())              { setError("Enter the parent's first name."); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) { setError("Enter a valid parent email."); return; }
+    setBusy(true); setError("");
+    try {
+      await createParentLink({
+        student_id:Number(form.student_id), first_name:form.first_name.trim(), last_name:form.last_name.trim(),
+        email:form.email.trim(), phone:form.phone.trim() || null, password:form.password || undefined });
+      setModal(false);
+      toast(form.password ? "Parent linked. They can sign in with their email and the password you set."
+                          : "Parent linked. They can sign in with their email and the default password 'parent123'.");
+      load();
+    } catch (e) { setError(e?.data?.message || e?.message || "Could not link the parent."); }
+    finally { setBusy(false); }
+  };
+
+  const unlink = async (l) => {
+    if (!window.confirm(`Unlink ${l.parent_first} ${l.parent_last} from ${l.student_first} ${l.student_last}? The parent account itself is kept.`)) return;
+    try { await deleteParentLink(l.id); toast("Link removed."); load(); }
+    catch (e) { toast(e?.data?.message || e?.message || "Could not remove the link."); }
+  };
+
+  const term  = q.trim().toLowerCase();
+  const shown = term ? links.filter(l => [`${l.parent_first} ${l.parent_last}`, l.parent_email, `${l.student_first} ${l.student_last}`, l.admission_no, l.class_name]
+                        .some(v => String(v || "").toLowerCase().includes(term))) : links;
+  const studentLabel = s => `${s.first_name} ${s.last_name}${s.class_name ? ` — ${s.class_name}` : ""}${s.student_id ? ` (${s.student_id})` : ""}`;
+
+  return (
+    <div>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:12, flexWrap:"wrap", marginBottom:16 }}>
+        <div>
+          <h1 style={{ fontSize:20, fontWeight:800, margin:0 }}>Parent / Guardian Logins</h1>
+          <div style={{ fontSize:12.5, color:C.textMid, marginTop:4, maxWidth:640, lineHeight:1.5 }}>Link a parent account to a student so they can sign in and view their child's report card, fees and attendance. One parent can be linked to several children, and a child can have more than one guardian.</div>
+        </div>
+        <Btn variant="primary" onClick={openAdd}>➕ Link Parent</Btn>
+      </div>
+
+      <Card>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, marginBottom:12, flexWrap:"wrap" }}>
+          <Input placeholder="Search parent, email, student, class…" value={q} onChange={setQ} style={{ flex:"1 1 260px", maxWidth:380 }}/>
+          <span style={{ fontSize:12, color:C.textMuted }}>{shown.length} link{shown.length === 1 ? "" : "s"}</span>
+        </div>
+        {loading ? (
+          <div style={{ textAlign:"center", color:C.textMuted, fontSize:13, padding:"36px" }}>Loading…</div>
+        ) : shown.length === 0 ? (
+          <div style={{ textAlign:"center", padding:"40px 16px" }}>
+            <div style={{ fontSize:32, marginBottom:8 }}>👪</div>
+            <div style={{ fontSize:14, fontWeight:700, marginBottom:4 }}>{links.length ? "No matches" : "No parent links yet"}</div>
+            <div style={{ fontSize:12.5, color:C.textMid }}>{links.length ? "Try a different search." : "Click “Link Parent” to connect a guardian to a student."}</div>
+          </div>
+        ) : (
+          <div style={{ overflowX:"auto" }}>
+            <table style={{ width:"100%", borderCollapse:"collapse", minWidth:640 }}>
+              <thead>
+                <tr style={{ background:"#F8FAFC", borderBottom:`1px solid ${C.border}` }}>
+                  {["Student","Class","Parent / Guardian","Email","Phone",""].map(h => <th key={h} style={{ padding:"10px 12px", textAlign:"left", fontSize:10, fontWeight:700, color:C.textMuted, textTransform:"uppercase", letterSpacing:".5px" }}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map(l => (
+                  <tr key={l.id} style={{ borderBottom:`1px solid ${C.border}` }}>
+                    <td style={{ padding:"9px 12px", fontSize:12.5, fontWeight:600 }}>{l.student_first} {l.student_last}<div style={{ fontSize:10.5, color:C.textMuted, fontFamily:"monospace" }}>{l.admission_no}</div></td>
+                    <td style={{ padding:"9px 12px", fontSize:12, color:C.textMid }}>{l.class_name}</td>
+                    <td style={{ padding:"9px 12px", fontSize:12.5 }}>{l.parent_first} {l.parent_last}</td>
+                    <td style={{ padding:"9px 12px", fontSize:12, color:C.textMid }}>{l.parent_email}</td>
+                    <td style={{ padding:"9px 12px", fontSize:12, color:C.textMid }}>{l.parent_phone || "—"}</td>
+                    <td style={{ padding:"9px 12px", textAlign:"right", whiteSpace:"nowrap" }}><Btn size="sm" variant="ghost" onClick={() => unlink(l)} title="Remove this link">🗑 Unlink</Btn></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {modal && (
+        <Modal title="Link a parent to a student" onClose={() => setModal(false)} width={520}>
+          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
+            <Sel label="Student" value={String(form.student_id)} onChange={set("student_id")}
+              options={[{ value:"", label:"Select a student…" }, ...students.map(s => ({ value:String(s.id), label:studentLabel(s) }))]}/>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
+              <Input label="Parent first name" value={form.first_name} onChange={set("first_name")} placeholder="e.g. Grace"/>
+              <Input label="Parent last name" value={form.last_name} onChange={set("last_name")} placeholder="e.g. Okonkwo"/>
+            </div>
+            <Input label="Parent email" type="email" value={form.email} onChange={set("email")} placeholder="parent@example.com"/>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
+              <Input label="Phone (optional)" value={form.phone} onChange={set("phone")} placeholder="080…"/>
+              <Input label="Password (optional)" value={form.password} onChange={set("password")} placeholder="default: parent123"/>
+            </div>
+            <div style={{ fontSize:11, color:C.textMuted, lineHeight:1.5 }}>If this email already belongs to a parent account it is reused and simply linked to this student. Otherwise a new parent login is created — share the email and password (default <strong>parent123</strong>) with the guardian; they can change it after signing in.</div>
+            {error && <div style={{ fontSize:12, color:C.coral, fontWeight:600 }}>{error}</div>}
+            <div style={{ display:"flex", justifyContent:"flex-end", gap:10, marginTop:4 }}>
+              <Btn variant="secondary" onClick={() => setModal(false)} disabled={busy}>Cancel</Btn>
+              <Btn variant="primary" onClick={submit} disabled={busy}>{busy ? "Linking…" : "Link Parent"}</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {flash && <div style={{ position:"fixed", bottom:26, right:26, zIndex:2000, background:C.navy, color:"#fff", padding:"11px 18px", borderRadius:11, fontSize:12, fontWeight:600, maxWidth:380 }}>{flash}</div>}
+    </div>
+  );
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // STUDENT PORTAL  — exam taking with saved, auto-scored submissions
 // ═══════════════════════════════════════════════════════════════════════════════
 const StudentPortal = ({ user, school, onLogout }) => {
@@ -9903,6 +10038,7 @@ export default function App() {
     admissions:       <Admissions/>,
     "academic-mgmt":  <AcademicMgmt/>,
     "student-extras": <StudentExtras/>,
+    "parent-links":   <ParentLinks/>,
     transport:        <Transport/>,
     certificates:     <Certificates/>,
     "multi-branch":   <MultiBranch/>,
