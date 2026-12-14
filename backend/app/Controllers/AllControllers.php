@@ -1107,7 +1107,8 @@ class GradeController {
 
     // Assemble one student's report-card payload. With $soft=true returns null
     // instead of aborting the request when the student can't be found.
-    private static function buildReportCard(array $user, int $studentId, int $termId, bool $soft = false): ?array {
+    // Public so the student + parent portals can fetch a (verified) own/child card.
+    public static function buildReportCard(array $user, int $studentId, int $termId, bool $soft = false): ?array {
         $student = DB::one('SELECT u.first_name,u.last_name,s.student_id AS sid,s.class_id,c.name AS class_name FROM students s JOIN users u ON u.id=s.user_id JOIN classes c ON c.id=s.class_id WHERE s.id=?',[$studentId]);
         if (!$student) { if ($soft) return null; respond(null,404,'Student not found'); }
         $classId = (int)$student['class_id'];
@@ -3338,6 +3339,28 @@ class StudentPortalController {
         ]);
     }
 
+    // GET /my/report-card?term_id= — this student's OWN printable report sheet.
+    // Honours the fees→results gate. Defaults to the most recent term the student
+    // has grades in, and returns the term list so the portal can offer a picker.
+    public static function myReportCard(array $user): void {
+        $s   = self::me($user);
+        $sid = (int)$s['id'];
+        if (self::resultsLockedByFees($sid, (int)$user['school_id'])) respond(null, 403, self::RESULTS_LOCKED_MSG);
+        $terms  = self::reportCardTerms($sid);
+        $termId = (int)($_GET['term_id'] ?? 0);
+        if (!$termId) $termId = (int)($terms[0]['id'] ?? 0);
+        $card = $termId ? GradeController::buildReportCard($user, $sid, $termId, true) : null;
+        respond(['card' => $card, 'terms' => $terms, 'term_id' => $termId]);
+    }
+
+    // Terms (newest first) in which a student has any grade — for a report-card picker.
+    public static function reportCardTerms(int $studentId): array {
+        return DB::query(
+            'SELECT DISTINCT t.id, t.name, ay.name AS year
+             FROM grades g JOIN terms t ON t.id = g.term_id JOIN academic_years ay ON ay.id = t.academic_year_id
+             WHERE g.student_id = ? ORDER BY t.id DESC', [$studentId]);
+    }
+
     // Assignments for this student's class, with their submission state.
     public static function myAssignments(array $user): void {
         $s = self::me($user);
@@ -3665,6 +3688,21 @@ class ParentController {
             if (!$vis) { unset($r['score'], $r['max_score']); }
         }
         respond($rows);
+    }
+
+    // GET /parent/children/{id}/report-card?term_id= — a linked child's report sheet.
+    // Verifies the child belongs to this parent, honours the fees→results gate, and
+    // returns the term list (newest first) for a picker.
+    public static function reportCard(array $user, int $studentId): void {
+        $s   = self::child($user, $studentId);
+        $sid = (int)$s['id'];
+        if (StudentPortalController::resultsLockedByFees($sid, (int)$user['school_id']))
+            respond(null, 403, StudentPortalController::RESULTS_LOCKED_MSG);
+        $terms  = StudentPortalController::reportCardTerms($sid);
+        $termId = (int)($_GET['term_id'] ?? 0);
+        if (!$termId) $termId = (int)($terms[0]['id'] ?? 0);
+        $card = $termId ? GradeController::buildReportCard($user, $sid, $termId, true) : null;
+        respond(['card' => $card, 'terms' => $terms, 'term_id' => $termId]);
     }
 
     // GET /parent/children/{id}/notices — upcoming events relevant to the child's class.

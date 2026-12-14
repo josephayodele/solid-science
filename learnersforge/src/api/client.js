@@ -164,6 +164,11 @@ export const submitMyExam     = (exam_id, answers, time_taken = 0) =>
   api.post('/my/exam-submit', { exam_id, answers, time_taken });
 export const getMyResults     = () => api.get('/my/results');
 export const getMyResultDetail = subId => api.get(`/my/results/${subId}`);
+// Report cards for the student portal / parent portal (printable report sheet).
+export const getMyReportCard  = term_id => api.get('/my/report-card', term_id ? { params: { term_id } } : undefined);
+export const getParentChildren = () => api.get('/parent/children');
+export const getChildReportCard = (student_id, term_id) =>
+  api.get(`/parent/children/${student_id}/report-card`, term_id ? { params: { term_id } } : undefined);
 
 // ── Inventory ─────────────────────────────────────────────────────────────────
 export const getInventory    = (category = '') =>

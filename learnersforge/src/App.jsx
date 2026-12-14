@@ -14,6 +14,7 @@ import { getStudents, getDashboard, getReportCard, emailReportCards, getBroadshe
          getExams, getExam, addExamQuestions, deleteExam, updateExamMeta,
          getExamSubmissions, getSubmission, gradeSubmission,
          getMyExams, getMyExam, submitMyExam, getMyResults, getMyResultDetail, getPublicSchoolInfo,
+         getMyReportCard, getParentChildren, getChildReportCard,
          getRoutes, createRoute, updateRoute, deleteRoute, getTransportAssignments, assignTransport, unassignTransport, recordTransportFee,
          getStaffAttendance, saveStaffAttendance as apiSaveStaffAttendance, getLeave, requestLeave, decideLeave, getHrPayroll, savePayroll, markPayrollPaid,
          getPerfAnalytics, getAttAnalytics, getFinanceAnalytics, getAdmissionAnalytics,
@@ -9358,11 +9359,89 @@ const Login = ({ onSuccess }) => {
   );
 };
 
+// Report-card view for the student / parent portal: fetches the printable report
+// sheet (the student's own, or a selected child for parents), with a term picker
+// and a Download/Print button. Reuses the shared ReportSheet + print styles.
+const PortalReportCard = ({ user, school }) => {
+  const isParent = user?.role === "parent";
+  const [children, setChildren] = useState([]);
+  const [childId,  setChildId]  = useState(0);
+  const [terms,    setTerms]    = useState([]);
+  const [termId,   setTermId]   = useState(0);
+  const [card,     setCard]     = useState(null);
+  const [loading,  setLoading]  = useState(true);
+  const [error,    setError]    = useState("");
+
+  // Parents: load the linked children first; students skip straight to their card.
+  useEffect(() => {
+    if (!isParent) return;
+    getParentChildren()
+      .then(r => {
+        const list = (r?.data ?? r) || [];
+        setChildren(list);
+        if (list.length) setChildId(Number(list[0].student_id) || 0);
+        else { setLoading(false); setError("No children are linked to your account yet. Please contact the school office."); }
+      })
+      .catch(() => { setLoading(false); setError("Could not load your children."); });
+  }, [isParent]);
+
+  // Fetch the report card (default term, or an explicit one). Backend picks the most
+  // recent term with grades when term_id is omitted, and returns the term list.
+  const load = useCallback((tid) => {
+    if (isParent && !childId) return;
+    setLoading(true); setError("");
+    const req = isParent ? getChildReportCard(childId, tid) : getMyReportCard(tid);
+    req
+      .then(r => {
+        const d = r?.data ?? r;
+        setCard(d?.card ?? null);
+        setTerms(Array.isArray(d?.terms) ? d.terms : []);
+        setTermId(Number(d?.term_id) || 0);
+      })
+      .catch(e => { setCard(null); setError(e?.data?.message || e?.message || "Could not load the report card."); })
+      .finally(() => setLoading(false));
+  }, [isParent, childId]);
+
+  // (Re)load when the student arrives, or when a parent picks a different child.
+  useEffect(() => { if (!isParent || childId) load(0); /* eslint-disable-next-line */ }, [isParent, childId]);
+
+  const download = () => printSheet(card?.student?.name ? `${card.student.name} - Report Card` : "Report Card");
+
+  return (
+    <div>
+      <div className="no-print" style={{ display:"flex", flexWrap:"wrap", gap:10, alignItems:"flex-end", marginBottom:16 }}>
+        {isParent && children.length > 0 && (
+          <Sel label="Child" value={String(childId)} onChange={v => setChildId(Number(v))}
+            options={children.map(c => ({ value:String(c.student_id), label:`${c.first_name} ${c.last_name}${c.class_name ? ` — ${c.class_name}` : ""}` }))}
+            style={{ minWidth:200 }}/>
+        )}
+        {terms.length > 0 && (
+          <Sel label="Term" value={String(termId)} onChange={v => { setTermId(Number(v)); load(Number(v)); }}
+            options={terms.map(t => ({ value:String(t.id), label:`${t.name}${t.year ? ` (${t.year})` : ""}` }))}
+            style={{ minWidth:200 }}/>
+        )}
+        {card && <Btn variant="primary" onClick={download}>⬇ Download / Print</Btn>}
+      </div>
+
+      {loading ? (
+        <Card style={{ textAlign:"center", color:C.textMuted, fontSize:13, padding:"44px" }}>Loading the report card…</Card>
+      ) : error ? (
+        <Card style={{ textAlign:"center", padding:"40px 16px" }}><div style={{ fontSize:32, marginBottom:10 }}>🔒</div><div style={{ fontSize:14, color:C.textMid, maxWidth:470, margin:"0 auto", lineHeight:1.6 }}>{error}</div></Card>
+      ) : !card ? (
+        <Card style={{ textAlign:"center", padding:"48px 16px" }}><div style={{ fontSize:34, marginBottom:10 }}>🧾</div><div style={{ fontSize:15, fontWeight:700, marginBottom:6 }}>No report card yet</div><div style={{ fontSize:13, color:C.textMid }}>The report card will appear here once results are released for a term.</div></Card>
+      ) : (
+        <ReportSheet rc={card}/>
+      )}
+    </div>
+  );
+};
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // STUDENT PORTAL  — exam taking with saved, auto-scored submissions
 // ═══════════════════════════════════════════════════════════════════════════════
 const StudentPortal = ({ user, school, onLogout }) => {
-  const [tab,        setTab]        = useState("exams");   // exams | results | assignments
+  const isParent = user?.role === "parent";   // parents land here too (web portal)
+  const [tab,        setTab]        = useState(isParent ? "reportcard" : "exams");   // exams | results | assignments | reportcard
   const [view,       setView]       = useState("list");    // list | take
   const [exams,      setExams]      = useState([]);
   const [results,    setResults]    = useState([]);
@@ -9385,7 +9464,8 @@ const StudentPortal = ({ user, school, onLogout }) => {
   const loadExams   = () => { setLoading(true); getMyExams().then(r => setExams(arrOf(r))).catch(() => setExams([])).finally(() => setLoading(false)); };
   const loadResults = () => getMyResults().then(r => setResults(arrOf(r))).catch(() => setResults([]));
   const loadAssignments = () => getMyOnlineAssignments().then(r => setAssignments(arrOf(r))).catch(() => setAssignments([]));
-  useEffect(() => { loadExams(); loadResults(); loadAssignments(); }, []);
+  // Student-only data (the /my/* endpoints 403 for parents); parents use the Report Card tab.
+  useEffect(() => { if (isParent) { setLoading(false); return; } loadExams(); loadResults(); loadAssignments(); }, [isParent]);
 
   const openReview = async (subId) => {
     setReviewBusy(true);
@@ -9448,15 +9528,15 @@ const StudentPortal = ({ user, school, onLogout }) => {
   const header = (
     <>
     <style>{G}</style>
-    <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 20px", background:C.surface, borderBottom:`1px solid ${C.border}` }}>
+    <div className="no-print" style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 20px", background:C.surface, borderBottom:`1px solid ${C.border}` }}>
       <div style={{ display:"flex", alignItems:"center", gap:11 }}>
         {school?.logo_url
           ? <img src={school.logo_url} alt="" style={{ width:34, height:34, borderRadius:8, objectFit:"cover" }}/>
           : <div style={{ width:34, height:34, borderRadius:8, background:C.accent, display:"flex", alignItems:"center", justifyContent:"center", fontSize:17 }}>🎓</div>}
-        <div><div style={{ fontSize:14, fontWeight:700 }}>{brand}</div><div style={{ fontSize:11, color:C.textMuted }}>Student Portal</div></div>
+        <div><div style={{ fontSize:14, fontWeight:700 }}>{brand}</div><div style={{ fontSize:11, color:C.textMuted }}>{isParent ? "Parent Portal" : "Student Portal"}</div></div>
       </div>
       <div style={{ display:"flex", alignItems:"center", gap:12 }}>
-        <div style={{ textAlign:"right" }}><div style={{ fontSize:13, fontWeight:600 }}>{user?.first_name} {user?.last_name}</div><div style={{ fontSize:11, color:C.textMuted }}>Student</div></div>
+        <div style={{ textAlign:"right" }}><div style={{ fontSize:13, fontWeight:600 }}>{user?.first_name} {user?.last_name}</div><div style={{ fontSize:11, color:C.textMuted }}>{isParent ? "Parent" : "Student"}</div></div>
         <Btn variant="secondary" size="sm" onClick={onLogout}>↩ Logout</Btn>
       </div>
     </div>
@@ -9565,11 +9645,16 @@ const StudentPortal = ({ user, school, onLogout }) => {
     <div style={{ minHeight:"100vh", background:C.pageBg, fontFamily:"Sora,sans-serif" }}>
       {header}
       <div style={{ maxWidth:920, margin:"0 auto", padding:22 }}>
-        <div style={{ display:"flex", gap:8, marginBottom:18 }}>
-          {[["exams","📝 My Exams"],["results","📊 My Results"],["assignments","📚 Assignments"]].map(([id,l]) => (
+        <div className="no-print" style={{ display:"flex", gap:8, marginBottom:18, flexWrap:"wrap" }}>
+          {(isParent
+             ? [["reportcard","🧾 Report Card"]]
+             : [["exams","📝 My Exams"],["results","📊 My Results"],["assignments","📚 Assignments"],["reportcard","🧾 Report Card"]]
+           ).map(([id,l]) => (
             <button key={id} onClick={() => { setTab(id); setReviewing(null); }} style={{ padding:"8px 16px", borderRadius:9, border:`1px solid ${tab===id?C.accent:C.border}`, background:tab===id?C.accentLight:C.surface, color:tab===id?C.accentDark:C.textMid, fontSize:13, fontWeight:600, cursor:"pointer" }}>{l}</button>
           ))}
         </div>
+
+        {tab==="reportcard" && <PortalReportCard user={user} school={school}/>}
 
         {tab==="exams" && (loading ? (
           <Card style={{ textAlign:"center", color:C.textMuted, fontSize:13, padding:"44px" }}>Loading your exams…</Card>

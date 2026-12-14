@@ -360,6 +360,9 @@ try {
     } elseif ($path === '/api/v1/my/notices' && $method === 'GET') {
         StudentPortalController::myNotices(authGuard());
 
+    } elseif ($path === '/api/v1/my/report-card' && $method === 'GET') {
+        StudentPortalController::myReportCard(authGuard());
+
     } elseif ($path === '/api/v1/my/notifications' && $id && $method === 'PUT') {
         StudentPortalController::markNotification(authGuard(), $id);
 
@@ -378,6 +381,9 @@ try {
 
     } elseif (preg_match('#^/api/v1/parent/children/(\d+)/results$#', $path, $mpar) && $method === 'GET') {
         ParentController::results(authGuard(), (int)$mpar[1]);
+
+    } elseif (preg_match('#^/api/v1/parent/children/(\d+)/report-card$#', $path, $mpar) && $method === 'GET') {
+        ParentController::reportCard(authGuard(), (int)$mpar[1]);
 
     } elseif (preg_match('#^/api/v1/parent/children/(\d+)/notices$#', $path, $mpar) && $method === 'GET') {
         ParentController::notices(authGuard(), (int)$mpar[1]);
